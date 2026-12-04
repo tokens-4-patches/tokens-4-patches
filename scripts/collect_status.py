@@ -7,12 +7,12 @@ from pathlib import Path
 from typing import Any
 
 
-def runner_lock_held(work: Path) -> bool | None:
+def runner_lock_held(work: Path, name: str = ".lock") -> bool | None:
     """Return whether the workspace runner holds its lock, or None if unknown."""
     try:
-        with (work / ".lock").open("r") as lock:
+        with (work / name).open("r") as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 return True
             fcntl.flock(lock, fcntl.LOCK_UN)

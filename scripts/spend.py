@@ -49,5 +49,16 @@ def project_spend(db: Path, workspaces: dict[str, str]) -> dict[str, float] | No
         return None
 
 
+def combined_spend(sources: dict[Path, dict[str, str]]) -> dict[str, float] | None:
+    totals = defaultdict(Decimal)
+    for db, workspaces in sources.items():
+        amounts = project_spend(db, workspaces)
+        if amounts is None:
+            return None
+        for repo, amount in amounts.items():
+            totals[repo] += Decimal(str(amount))
+    return {repo: float(amount) for repo, amount in totals.items()} if sources else None
+
+
 def total_project_spend(spend: dict[str, float] | None) -> float | None:
     return None if spend is None else float(sum(Decimal(str(amount)) for amount in spend.values()))

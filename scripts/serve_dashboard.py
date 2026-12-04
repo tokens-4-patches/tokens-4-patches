@@ -26,7 +26,7 @@ STATIC = {
     "/status.js": ("status.js", "text/javascript"),
 }
 STEPS = {
-    "preparing": {"Investigating the tracked source", "Preparing the Git commit", "Commit saved; ready to publish"},
+    "preparing": {"Checking the advisory", "Investigating the tracked source", "Preparing the Git commit", "Commit saved; ready to publish"},
     "publishing": {"Creating the private patch branch", "Opening the private draft PR"},
 }
 STATUSES = {*STEPS, "proposal_ready", "pull_request_opened", "needs_review", "retryable_error"}

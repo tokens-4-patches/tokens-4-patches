@@ -97,6 +97,44 @@ class PublicStatusTest(unittest.TestCase):
             pass
         self.assertIsNone(public_status(self.runs, incompatible, self.config)["spend_usd"])
 
+    def test_patch_sources_use_the_same_public_activity_and_spend_fields(self) -> None:
+        state = self.runs.parent / "state"
+        jobs = self.runs.parent / "worker"
+        job = jobs / "private-job"
+        job.mkdir(parents=True)
+        (job / "job.json").write_text(json.dumps({"repo": "acme/new", "status": "publishing"}))
+        (job / "job.lock").touch()
+        for root, repo in ((job, "acme/new"), (state, "acme/active")):
+            agent = root / "patch-agents" / "private-session"
+            workspace = agent / "workspace"
+            workspace.mkdir(parents=True)
+            (workspace / "brief.json").write_text(json.dumps({"repo": repo, "advisory": "private-advisory"}))
+            (agent / "agent.lock").touch()
+            db = agent / "data/opencode/opencode.db"
+            db.parent.mkdir(parents=True)
+            db.write_bytes(self.db.read_bytes())
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("INSERT INTO session VALUES (?, ?)", ("retry", str(workspace)))
+                conn.execute("INSERT INTO message VALUES (?, ?, ?)", ("1", "retry", json.dumps({
+                    "role": "assistant", "providerID": "openrouter", "cost": 0.024,
+                })))
+
+        def snapshot():
+            return public_status(self.runs, self.db, self.config, state, jobs)
+
+        with (job / "job.lock").open() as publishing, (agent / "agent.lock").open() as preparing:
+            fcntl.flock(publishing, fcntl.LOCK_EX)
+            fcntl.flock(preparing, fcntl.LOCK_EX)
+            result = snapshot()
+            self.assertEqual(result["running"], ["acme/active", "acme/new"])
+            self.assertEqual(result["total_spend_usd"], 0.048)
+            self.assertEqual(result["spend_usd"], [{"repo": repo, "estimated_usd": 0.024} for repo in result["running"]])
+            self.assertNotRegex(json.dumps(result), "private|publishing|advisory|patch")
+            self.config.with_name("target-visibility.json").write_text('{"acme/active":false}')
+            self.assertEqual(snapshot()["running"], ["acme/new"])
+        self.assertEqual(snapshot()["running"], [])
+        self.assertEqual(snapshot()["total_spend_usd"], 0.048)
+
     def test_non_object_workspace_metadata_is_skipped(self) -> None:
         (self.work / "meta.json").write_text("null")
         with (self.work / ".lock").open("r") as lock:

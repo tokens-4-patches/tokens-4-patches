@@ -192,12 +192,13 @@ def main():
         job = json.loads(status_file.read_text()) if status_file.is_file() else {}
 
         def save(status, step=None, **result):
-            job.update(status=status, step=step, **result)
+            job.update(repo=args.repo, status=status, step=step, **result)
             temp = status_file.with_suffix(".tmp")
             temp.write_text(json.dumps(job, indent=2) + "\n")
             temp.replace(status_file)
 
         try:
+            save("preparing", "Checking the advisory")
             result = run(directory, job, save, token, os.environ.get("OPENROUTER_API_KEY", "").strip(),
                          model, args.repo, args.ghsa, args.publish)
         except patch_agent.NeedsReview as exc:

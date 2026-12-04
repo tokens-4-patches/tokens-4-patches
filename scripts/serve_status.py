@@ -16,7 +16,7 @@ from urllib.parse import unquote, urlparse
 
 from collect_status import read_json, runner_lock_held
 from repo_config import normalize, parse
-from spend import DEFAULT_DB, project_spend, total_project_spend
+from spend import DEFAULT_DB, combined_spend, total_project_spend
 import target_visibility
 
 WEB_ROOT = Path(__file__).resolve().parent.parent / "web"
@@ -77,8 +77,35 @@ def public_cycle(state: Path, ordered_pool: list[str] | None) -> dict:
         return unavailable
 
 
+def patch_activity(state: Path, jobs: Path, sources: dict, running: set) -> None:
+    # Older installations kept all agent workspaces directly under scheduler state.
+    agent_roots = {state / "patch-agents"}
+    for job_lock in jobs.glob("*/job.lock"):
+        job = job_lock.parent
+        agent_roots.add(job / "patch-agents")
+        if runner_lock_held(job, "job.lock"):
+            repo = read_json(job / "job.json").get("repo")
+            if isinstance(repo, str):
+                running.add(repo)
+    for root in agent_roots:
+        for workspace in root.glob("*/workspace"):
+            repo = read_json(workspace / "brief.json").get("repo")
+            if not isinstance(repo, str):
+                continue
+            try:
+                repo = normalize(repo)
+            except ValueError:
+                continue
+            agent = workspace.parent
+            if runner_lock_held(agent, "agent.lock") or runner_lock_held(root.parent, "job.lock"):
+                running.add(repo)
+            db = agent / "data/opencode/opencode.db"
+            if db.is_file():
+                sources.setdefault(db.resolve(), {})[str(workspace.resolve())] = repo
+
+
 def public_status(runs_dir: Path, db: Path = DEFAULT_DB, config: Path = DEFAULT_CONFIG,
-                  state: Path | None = None) -> dict:
+                  state: Path | None = None, jobs: Path | None = None) -> dict:
     """Build a strict public allowlist; do not expose private run metadata."""
     try:
         visibility = target_visibility.load(config)
@@ -102,7 +129,10 @@ def public_status(runs_dir: Path, db: Path = DEFAULT_DB, config: Path = DEFAULT_
             workspaces[str(work.resolve())] = repo
             if runner_lock_held(work) is True:
                 running.add(repo)
-    spend = project_spend(db, workspaces)
+    state = state if state is not None else runs_dir.parent / "state"
+    sources = {db.resolve(): workspaces} if db.exists() or workspaces else {}
+    patch_activity(state, jobs if jobs is not None else state, sources, running)
+    spend = combined_spend(sources)
     try:
         configured = parse(config.read_text(encoding="utf-8"))
         ordered_pool = [repo for repo in configured if visibility.get(repo, True)]
@@ -112,7 +142,7 @@ def public_status(runs_dir: Path, db: Path = DEFAULT_DB, config: Path = DEFAULT_
     return {
         "running": sorted(running & public_repos),
         "pool": sorted(public_repos) if ordered_pool is not None else None,
-        "cycle": public_cycle(state if state is not None else runs_dir.parent / "state", ordered_pool),
+        "cycle": public_cycle(state, ordered_pool),
         "total_spend_usd": total_project_spend(spend),
         "spend_usd": None if spend is None or ordered_pool is None else [
             {"repo": repo, "estimated_usd": amount}
@@ -126,11 +156,12 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def __init__(self, *args, runs_dir: Path, spend_db: Path = DEFAULT_DB,
-                 config: Path = DEFAULT_CONFIG, state: Path | None = None, **kwargs):
+                 config: Path = DEFAULT_CONFIG, state: Path | None = None, jobs: Path | None = None, **kwargs):
         self.runs_dir = runs_dir
         self.spend_db = spend_db
         self.config = config
         self.state = state
+        self.jobs = jobs
         super().__init__(*args, **kwargs)
 
     def log_message(self, fmt: str, *args) -> None:  # quieter logs
@@ -154,7 +185,7 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(urlparse(self.path).path)
 
         if path in ("/status.json", "/status"):
-            payload = public_status(self.runs_dir, self.spend_db, self.config, self.state)
+            payload = public_status(self.runs_dir, self.spend_db, self.config, self.state, self.jobs)
             body = json.dumps(payload).encode()
             self._send(200, body, "application/json; charset=utf-8")
             return
@@ -185,13 +216,14 @@ def main() -> None:
     parser.add_argument("--config", default=str(DEFAULT_CONFIG), help="configured project pool")
     parser.add_argument("--spend-db", default=str(DEFAULT_DB), help="OpenCode cost database")
     parser.add_argument("--state", default=str(WEB_ROOT.parent / "state"), help="scheduler state directory")
+    parser.add_argument("--jobs", type=Path, help="remediation worker state directory (defaults to --state)")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
 
     handler = partial(Handler, runs_dir=Path(args.runs).resolve(),
                       config=Path(args.config).resolve(), spend_db=Path(args.spend_db).resolve(),
-                      state=Path(args.state).resolve())
+                      state=Path(args.state).resolve(), jobs=args.jobs)
     httpd = ThreadingHTTPServer((args.host, args.port), handler)
     print(f"status page on http://{args.host}:{args.port}/ (runs={args.runs})", flush=True)
     notify_listening(httpd)

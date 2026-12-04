@@ -42,7 +42,7 @@ case ${1:-help} in
   public-status)
     shift
     exec python3 "$root/scripts/serve_status.py" --runs "$data_root/runs" \
-      --config "$data_root/config/repos.txt" --state "$data_root/state" \
+      --config "$data_root/config/repos.txt" --state "$data_root/state" --jobs "$state_dir" \
       --spend-db "$data_root/state/opencode-v1/data/opencode/opencode.db" "$@"
     ;;
   review)
