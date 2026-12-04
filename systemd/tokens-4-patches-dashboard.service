@@ -2,7 +2,7 @@
 Description=tokens-4-patches private remediation dashboard
 
 [Service]
-Type=simple
+Type=notify
 ExecStart=%h/.local/share/tokens-4-patches/t4p dashboard
 Restart=on-failure
 NoNewPrivileges=yes

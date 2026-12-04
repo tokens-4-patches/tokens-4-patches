@@ -2,7 +2,7 @@
 Description=tokens-4-patches public project status
 
 [Service]
-Type=simple
+Type=notify
 ExecStart=%h/.local/share/tokens-4-patches/t4p public-status --port 8767
 Restart=on-failure
 NoNewPrivileges=yes

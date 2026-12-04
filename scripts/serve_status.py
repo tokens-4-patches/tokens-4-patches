@@ -178,6 +178,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    from service_ready import notify_listening
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", default=os.environ.get("RUNS_DIR", "runs"))
     parser.add_argument("--config", default=str(DEFAULT_CONFIG), help="configured project pool")
@@ -192,6 +194,7 @@ def main() -> None:
                       state=Path(args.state).resolve())
     httpd = ThreadingHTTPServer((args.host, args.port), handler)
     print(f"status page on http://{args.host}:{args.port}/ (runs={args.runs})", flush=True)
+    notify_listening(httpd)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -84,7 +84,13 @@ if (( with_runtime )); then
   install_runtime
 fi
 install -d -m 700 -- "$destination"
-install -m 700 -- "$root/t4p" "$destination/t4p"
+printf 'Deploying from %s to %s\n' "$root" "$destination"
+# Running shells and systemd may open the launcher during a redeploy.
+# Publish a complete copy with a rename instead of rewriting the live file.
+new_launcher=$(mktemp "$destination/.t4p.XXXXXXXX")
+trap 'rm -f -- "$new_launcher"' EXIT
+install -m 700 -- "$root/t4p" "$new_launcher"
+mv -fT -- "$new_launcher" "$destination/t4p"
 for folder in scripts dashboard review web; do
   install -d -m 700 -- "$destination/$folder"
   for file in "$root/$folder"/*; do
@@ -106,6 +112,15 @@ if (( with_service )); then
   systemctl --user daemon-reload
   systemctl --user enable "${units[@]}"
   systemctl --user restart "${units[@]}"
+  for unit in "${units[@]}"; do
+    if ! systemctl --user is-active --quiet "$unit"; then
+      printf 'Deployment failed: check systemctl --user status %s\n' "$unit" >&2
+      exit 1
+    fi
+    printf '%s: %s\n' "$unit" "$(systemctl --user show "$unit" --property=StatusText --value)"
+  done
+else
+  printf 'Services skipped (--no-service).\n'
 fi
 ln -sfnT -- "$root" "$source_link"
-printf 'Deployed from: %s\nInstalled launcher: %s/t4p\n' "$root" "$bin_dir"
+printf 'Deployment complete. Launcher: %s/t4p\n' "$bin_dir"

@@ -109,12 +109,15 @@ def make_server(db_path=None, port=8766):
 
 
 def main():
+    from service_ready import notify_listening
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', type=Path, help='Findings database or consistent snapshot (optional)')
     parser.add_argument('--port', type=int, default=8766)
     args = parser.parse_args()
     with make_server(args.db, args.port) as server:
         print(f'Findings review: http://127.0.0.1:{server.server_port}/', flush=True)
+        notify_listening(server)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

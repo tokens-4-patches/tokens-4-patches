@@ -126,6 +126,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    from service_ready import notify_listening
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, default=Path("state"), help="state directory used by remediate.py")
     parser.add_argument("--port", type=int, default=8765, help="loopback HTTP port (default: 8765)")
@@ -151,6 +153,7 @@ def main():
         server.state = state
         server.assets = assets
         print(f"Dashboard: http://127.0.0.1:{server.server_port}/", flush=True)
+        notify_listening(server)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
