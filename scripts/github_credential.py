@@ -15,6 +15,16 @@ def worker_token():
         return os.environ.get('GITHUB_TOKEN', '').strip()
 
 
+def preview():
+    """Describe only the GUI-managed token; never fall back to an environment secret."""
+    try:
+        value = path().read_text().strip()
+    except FileNotFoundError:
+        return None
+    suffix = value[-4:] if len(value) >= 16 and all('!' <= ch <= '~' for ch in value) else ''
+    return '••••' + suffix
+
+
 def store(token):
     target = path()
     if token is None:

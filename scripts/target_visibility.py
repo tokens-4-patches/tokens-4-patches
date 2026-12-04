@@ -33,6 +33,43 @@ def load(config: Path) -> dict[str, bool]:
         raise ValueError(f"Invalid target visibility configuration: {exc}") from exc
 
 
+def atomic_text(path: Path, text: str) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as out:
+        try:
+            out.write(text)
+            out.flush()
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+def change_pool(config: Path, raw: str, action: str) -> None:
+    if not isinstance(raw, str) or action not in ('add', 'remove'):
+        raise ValueError('Invalid project change')
+    slug = normalize(raw)
+    path = default_path(config)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        text = config.read_text() if config.exists() else ''
+        choices = load(config)
+        existing = {r.casefold(): r for r in parse(text)}
+        if action == 'add':
+            if slug.casefold() in existing:
+                return
+            slug = next((r for r in choices if r.casefold() == slug.casefold()), slug)
+            choices.setdefault(slug, False)
+            text = text + ('\n' if text and not text.endswith('\n') else '') + slug + '\n'
+        else:
+            if slug.casefold() not in existing:
+                return
+            choices.setdefault(existing[slug.casefold()], True)
+            text = ''.join(line for line in text.splitlines(keepends=True)
+                           if not any(r.casefold() == slug.casefold() for r in parse(line)))
+        atomic_text(path, json.dumps(choices, indent=2, sort_keys=True) + '\n')
+        atomic_text(config, text)
+
+
 def set_public(config: Path, repo: str, public: bool) -> None:
     if not isinstance(repo, str) or not isinstance(public, bool):
         raise ValueError('Invalid visibility choice')
@@ -43,11 +80,4 @@ def set_public(config: Path, repo: str, public: bool) -> None:
             raise ValueError('Project is not in the configured pool')
         choices = load(config)
         choices[repo] = public
-        with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as out:
-            try:
-                json.dump(choices, out, indent=2, sort_keys=True)
-                out.write('\n')
-                out.flush()
-                os.replace(out.name, path)
-            finally:
-                Path(out.name).unlink(missing_ok=True)
+        atomic_text(path, json.dumps(choices, indent=2, sort_keys=True) + '\n')

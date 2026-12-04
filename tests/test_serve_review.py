@@ -12,6 +12,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from serve_review import make_server
 import github_credential
+import model_config
+import review_submission
+from serve_status import public_status
 
 
 class FindingsReviewTest(unittest.TestCase):
@@ -136,9 +139,54 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(github_credential.worker_token(), secret)
         self.assertEqual(github_credential.path().stat().st_mode & 0o777, 0o600)
         self.assertTrue(inventory()['github_token_saved'])
+        self.assertEqual(inventory()['github_token_preview'], '••••oken')
         self.assertNotIn(secret, json.dumps(inventory()))
         self.assertEqual(self.request('POST', '/api/github-token', headers, '{"token":null}')[0], 200)
         self.assertEqual(github_credential.worker_token(), 'fixture-environment')
+
+        def post(path, **body):
+            return self.request('POST', path, headers, json.dumps(body))[0]
+        config = root / 'config/repos.txt'
+        self.assertEqual(post('/api/targets', repo='https://github.com/acme/new.git', action='add'), 200)
+        self.assertEqual(post('/api/targets', repo='Acme/New', action='add'), 200)
+        self.assertEqual(config.read_text().count('acme/new'), 1)
+        self.assertNotIn('acme/new', public_status(root/'runs', self.db, config)['pool'])
+        self.assertEqual(post('/api/patch-model', repo=None, model='vendor/default'), 200)
+        self.assertEqual(post('/api/patch-model', repo='acme/new', model='vendor/custom'), 200)
+        self.assertEqual(model_config.patch_model('Acme/New', None), 'vendor/custom')
+        self.assertEqual(model_config.patch_model('acme/new', 'vendor/cli'), 'vendor/cli')
+        self.assertEqual(post('/api/patch-model', repo='acme/new', model=''), 200)
+        self.assertEqual(model_config.patch_model('acme/new', None), 'vendor/default')
+        self.assertEqual(post('/api/targets', repo='acme/new', action='remove'), 200)
+        self.assertNotIn('acme/new', config.read_text())
+        self.assertEqual(next(p['visibility'] for p in inventory()['projects'] if p['repo']=='acme/new'), 'Unlisted')
+
+    def test_reviewed_submission_reserves_once_and_reconciles_ambiguous_response(self):
+        root = self.db.parent
+        (root/'config').mkdir()
+        (root/'config/repos.txt').write_text('example/project\n')
+        work = root/'runs/project'
+        finding = work/'itemdb/findings/CONFIRMED/CC-01-test.md'
+        finding.parent.mkdir(parents=True)
+        (work/'meta.json').write_text('{"repo":"example/project"}')
+        evidence = work/'itemdb/evidence/CC-01/check.txt'
+        evidence.parent.mkdir(parents=True)
+        evidence.write_text('fixture')
+        finding.write_text('---\nid: CC-01\nstatus: CONFIRMED\nconfidence: CONFIRMED\ntitle: Test record\n---\n## Summary\nTest summary\n')
+        args = dict(repo='example/project', id='CC-01', mode='report')
+        def handle(action, **extra):
+            return review_submission.handle(root, self.db, action, {**args, **extra})
+        preview = handle('preview')
+        with patch.object(github_credential, 'worker_token', return_value='fixture'), patch.object(review_submission, 'github', side_effect=TimeoutError) as send:
+            with self.assertRaises(review_submission.ReviewError):
+                handle('send', digest='not-reviewed')
+            self.assertEqual(handle('send', digest=preview['digest'])['status'], 'uncertain')
+            with self.assertRaises(review_submission.ReviewError):
+                handle('send', digest=preview['digest'])
+            send.assert_called_once()
+            handle('reconcile', advisory='GHSA-2345-6789-cfgh')
+            with self.assertRaises(review_submission.ReviewError):
+                handle('preview')
 
 
 if __name__ == '__main__':

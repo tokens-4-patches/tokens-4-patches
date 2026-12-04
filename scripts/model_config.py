@@ -12,6 +12,8 @@ import json
 import os
 import re
 import tempfile
+import urllib.request
+from urllib.parse import quote
 from pathlib import Path
 
 FILENAME = "openrouter.model"
@@ -21,6 +23,35 @@ SLUG_RE = re.compile(r"^[A-Za-z0-9._~:/+@-]+$")
 
 def default_path(config_path: Path) -> Path:
     return Path(config_path).with_name(FILENAME)
+
+
+def patch_model_path(repo: str | None = None) -> Path:
+    root = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'tokens-4-patches/patch-models'
+    if repo is None:
+        return root / 'default.model'
+    return root / 'projects' / (quote(repo.casefold(), safe='') + '.model')
+
+
+def patch_model(repo: str, explicit: str | None) -> str:
+    return normalize(explicit or load(patch_model_path(repo)) or load(patch_model_path())
+                     or os.environ.get('OPENROUTER_MODEL') or DEFAULT)
+
+
+def catalog() -> list[str]:
+    """The public OpenRouter catalog requires no API key."""
+    with urllib.request.urlopen('https://openrouter.ai/api/v1/models', timeout=8) as response:
+        data = response.read(8 * 1024 * 1024 + 1)
+    if len(data) > 8 * 1024 * 1024:
+        raise ValueError('Catalog too large')
+    entries = json.loads(data)['data']
+    if not isinstance(entries, list):
+        raise ValueError('Invalid catalog')
+    ids = set()
+    for entry in entries:
+        slug = entry.get('id') if isinstance(entry, dict) else None
+        if isinstance(slug, str) and '/' in slug and len(slug) <= 200 and SLUG_RE.fullmatch(slug):
+            ids.add(slug)
+    return sorted(ids)
 
 
 def normalize(value: str) -> str:

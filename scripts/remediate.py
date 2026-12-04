@@ -166,7 +166,7 @@ def main():
     mode.add_argument("--publish", action="store_true", help="push the fix and open a draft PR in the private fork")
     mode.add_argument("--status", action="store_true", help="show the saved job status")
     parser.add_argument("--state", type=Path, default=Path("state"))
-    parser.add_argument("--model", default=os.environ.get("OPENROUTER_MODEL", model_config.DEFAULT))
+    parser.add_argument("--model", help="override the saved project and default patch models for this job")
     args = parser.parse_args()
     if not repository(args.repo) or not GHSA.fullmatch(args.ghsa):
         parser.error("expected owner/repo and a GHSA ID")
@@ -180,7 +180,7 @@ def main():
     if not token:
         parser.error("save a GitHub token in the private dashboard or set GITHUB_TOKEN")
     try:
-        model = model_config.normalize(args.model)
+        model = model_config.patch_model(args.repo, args.model)
     except ValueError as exc:
         parser.error(str(exc))
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)

@@ -13,9 +13,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
 import github_credential
+import model_config
 
 from review_records import inventory, set_decision
-from target_visibility import set_public
+from target_visibility import change_pool, set_public
+from repo_config import parse
+import review_submission
 
 
 ASSETS = Path(__file__).resolve().parents[1] / 'review'
@@ -94,7 +97,7 @@ def admin_token():
     return token
 
 
-def make_server(db_path=None, port=8766, review_host=None, data_root=None, token=None):
+def make_server(db_path=None, port=8766, review_host=None, data_root=None, token=None, jobs=None):
     template = Template((ASSETS / 'index.html').read_text(encoding='utf-8'))
     stylesheet = (ASSETS / 'review.css').read_bytes()
     admin_page = Template((ASSETS / 'admin.html').read_text())
@@ -136,7 +139,8 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 return
             if data_root is None:
                 return self.respond(501, b'This summary is read-only.', 'text/plain')
-            if self.path not in ('/api/review', '/api/visibility', '/api/github-token'):
+            submissions = {'/api/submission/preview', '/api/submission/send', '/api/submission/reconcile'}
+            if self.path not in submissions and self.path not in ('/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model'):
                 return self.respond(404, b'Page not found.', 'text/plain')
             if not self.authorized():
                 return
@@ -145,15 +149,35 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 if not 0 < length <= 4096 or self.headers.get_content_type() != 'application/json':
                     raise ValueError
                 body = json.loads(self.rfile.read(length))
+                config = data_root / 'config/repos.txt'
+                if self.path in submissions:
+                    try:
+                        result = review_submission.handle(data_root, db_path, self.path.rsplit('/', 1)[1], body)
+                    except review_submission.ReviewError as exc:
+                        return self.respond(409, str(exc).encode(), 'text/plain')
+                    return self.respond(200, json.dumps(result).encode(), 'application/json')
                 if self.path == '/api/github-token':
                     github_credential.store(body['token'])
+                elif self.path == '/api/targets':
+                    change_pool(config, body['repo'], body['action'])
+                elif self.path == '/api/patch-model':
+                    repo = body['repo']
+                    if repo is not None and (not isinstance(repo, str) or repo not in parse(config.read_text())):
+                        raise ValueError
+                    if not isinstance(body['model'], str):
+                        raise ValueError
+                    model_config.save(model_config.patch_model_path(repo), body['model'])
                 elif self.path == '/api/visibility':
-                    set_public(data_root / 'config/repos.txt', body['repo'], body['public'])
+                    set_public(config, body['repo'], body['public'])
                 else:
                     set_decision(data_root, db_path, body['repo'], body['id'], body['decision'])
             except (KeyError, TypeError, ValueError):
                 if self.path == '/api/github-token':
                     return self.respond(400, b'Enter a GitHub token of 16 to 512 characters without spaces.', 'text/plain')
+                if self.path == '/api/targets':
+                    return self.respond(400, b'Enter owner/name or a GitHub repository URL.', 'text/plain')
+                if self.path == '/api/patch-model':
+                    return self.respond(400, b'Use an OpenRouter model ID (author/model) for a listed project, or clear the field to inherit.', 'text/plain')
                 return self.respond(409, b'Change rejected. Refresh the list and check the current state.', 'text/plain')
             except (OSError, sqlite3.Error):
                 return self.respond(503, b'The decision could not be saved.', 'text/plain')
@@ -167,12 +191,21 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 if not self.authorized():
                     return
                 try:
-                    records = inventory(data_root, db_path)
-                    records['github_token_saved'] = github_credential.path().is_file()
+                    records = inventory(data_root, db_path, jobs)
+                    records['github_token_preview'] = github_credential.preview()
+                    records['github_token_saved'] = records['github_token_preview'] is not None
                     payload = json.dumps(records).encode()
                 except (OSError, ValueError, sqlite3.Error):
                     return self.respond(503, b'Could not read the saved projects and findings.', 'text/plain')
                 self.respond(200, payload, 'application/json')
+            elif path == '/api/models' and data_root is not None:
+                if not self.authorized():
+                    return
+                try:
+                    models = model_config.catalog()
+                except (OSError, KeyError, TypeError, ValueError):
+                    return self.respond(502, b'Catalog unavailable. You can still enter a model ID.', 'text/plain')
+                self.respond(200, json.dumps(models).encode(), 'application/json')
             elif path in ('/', '/findings', '/findings.html') and data_root is not None:
                 heading = 'Admin dashboard' if path == '/' else 'Findings'
                 self.respond(200, admin_page.substitute(heading=heading).encode(), 'text/html; charset=utf-8')
@@ -209,13 +242,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', type=Path, help='Findings database or consistent snapshot (optional)')
     parser.add_argument('--data-root', type=Path, help='Enable the private dashboard for this project data root')
+    parser.add_argument('--jobs', type=Path, help='Remediation worker state directory')
     parser.add_argument('--port', type=int, default=8766)
     args = parser.parse_args()
     root = args.data_root.resolve() if args.data_root else None
     db = args.db.resolve() if args.db else None
     if root and db is None:
         db = root / 'state/findings.sqlite3'
-    with make_server(db, args.port, os.environ.get('T4P_REVIEW_HOST'), root, admin_token() if root else None) as server:
+    with make_server(db, args.port, os.environ.get('T4P_REVIEW_HOST'), root, admin_token() if root else None, args.jobs) as server:
         print(f'Findings review: http://127.0.0.1:{server.server_port}/', flush=True)
         notify_listening(server)
         try:

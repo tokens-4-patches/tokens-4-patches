@@ -9,6 +9,9 @@ from datetime import datetime, timezone
 from collect_status import read_json
 from repo_config import normalize, parse
 from target_visibility import load as load_visibility
+import model_config
+from serve_status import project_activity
+from spend import total_project_spend
 
 
 STATES = ('PENDING', 'CONFIRMED', 'EXPLOITED', 'REJECTED', 'DUPLICATE')
@@ -34,20 +37,31 @@ def saved_findings(root):
                     or not file.is_file()):
                 continue
             with file.open('rb') as stream:
-                report = stream.read(256 * 1024).decode('utf-8', errors='replace')
-            header = report.splitlines()
+                raw = stream.read(256 * 1024 + 1)
+                report = raw[:256 * 1024].decode('utf-8', errors='replace')
+            sections = report.split('---', 2)
+            header = sections[1] if len(sections) == 3 and not sections[0] else ''
             fields = {}
-            for line in header[1:] if header[:1] == ['---'] else []:
-                if line == '---':
-                    break
+            for line in header.splitlines():
                 name, _, value = line.partition(':')
-                if name in FIELDS and value.strip():
+                if name in (*FIELDS, 'id', 'status') and value.strip():
                     fields[name] = value.strip().strip('"\'')
             fields.setdefault('title', match[2].replace('-', ' '))
+            fid = match[1]
+            validation = re.search(r'^validation:[ \t]*\n((?:[ \t]+[^\n]*\n)+)', header, re.M)
+            confirmed = fields.get('confidence', '').upper() == 'CONFIRMED' or bool(validation and re.search(
+                r'''^\s+status:\s*["']?CONFIRMED["']?\s*$''', validation[1], re.I | re.M))
+            evidence = work / 'itemdb/evidence' / fid
+            recorded_status = fields.pop('status', '').upper()
+            fields['verified'] = (len(raw) <= 256 * 1024 and fields.get('id', fid) == fid
+                                  and recorded_status in ('CONFIRMED', 'EXPLOITED')
+                                  and file.parent.name in ('CONFIRMED', 'EXPLOITED') and confirmed
+                                  and evidence.resolve() == evidence and any(p.name != '.gitkeep' and p.is_file()
+                                      and p.resolve() == p for p in evidence.rglob('*')))
             for heading, text in re.findall(r'^#{1,3} ([^\n]+)\n(.*?)(?=^#{1,3} |\Z)', report, re.M | re.S):
                 if heading.strip().lower() in ('summary', 'remediation idea'):
                     fields[heading.strip().lower()] = text.strip()[:6000]
-            rows.append(dict(fields, repo=repo, id=match[1], state=file.parent.name.title()))
+            rows.append(dict(fields, repo=repo, id=fid, state=file.parent.name.title()))
     return rows
 
 
@@ -63,7 +77,7 @@ def ledger(conn, table):
     return entries
 
 
-def inventory(root, db):
+def inventory(root, db, jobs=None):
     rows = saved_findings(root)
     reviews, submissions, remote, patches = {}, {}, {}, {}
     if db.is_file():
@@ -94,9 +108,15 @@ def inventory(root, db):
     pool = set(parse(config.read_text())) if config.exists() else set()
     visibility = load_visibility(config)
     counts = Counter(row['repo'] for row in rows)
-    projects = [dict(repo=repo, count=counts[repo], visibility=('Unlisted' if repo not in pool
-                else 'Public' if visibility.get(repo, True) else 'Private')) for repo in sorted(pool | counts.keys())]
-    return {'projects': projects, 'findings': rows}
+    state = root / 'state'
+    active, spend = project_activity(root / 'runs', state / 'opencode-v1/data/opencode/opencode.db', state, jobs or state)
+    projects = []
+    for repo in sorted(pool | counts.keys() | visibility.keys() | active | (spend or {}).keys()):
+        projects.append(dict(repo=repo, count=counts[repo], visibility=('Unlisted' if repo not in pool
+                             else 'Public' if visibility.get(repo, True) else 'Private'), running=repo in active,
+                             spend=None if spend is None else spend.get(repo), model=model_config.load(model_config.patch_model_path(repo))))
+    return {'projects': projects, 'findings': rows, 'total_spend_usd': total_project_spend(spend),
+            'default_model': model_config.load(model_config.patch_model_path())}
 
 
 def set_decision(root, db, repo, fid, decision):

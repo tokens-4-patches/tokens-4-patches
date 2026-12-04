@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BodyShort, Button, Heading, Link, Pagination, Select, TextField } from '@navikt/ds-react';
-import { ExternalLink, Notice, PageIntro, Panel, Shell } from './shared';
+import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
 
 const findingsPage = location.pathname !== '/';
@@ -10,7 +10,34 @@ const storageKey = 't4p-admin-token';
 const reviewNames = { open: 'Open', submitted: 'Submitted', uncertain: 'Uncertain', in_flight: 'In progress', irrelevant: 'Irrelevant' };
 const idFor = row => findingsPage ? `${row.repo}#${row.id}` : row.repo;
 
-function FindingDetail({ item, change, busy }) {
+function Submission({ item, request, change, busy }) {
+  const [mode, setMode] = useState('report'), [preview, setPreview] = useState(null), [advisory, setAdvisory] = useState('');
+  const [loading, setLoading] = useState(false), [error, setError] = useState('');
+  const identity = {repo: item.repo, id: item.id};
+  async function prepare() {
+    setLoading(true); setError(''); setPreview(null);
+    try {setPreview(await request('/api/submission/preview', {...identity, mode}));}
+    catch (e) {setError(e.message);}
+    finally {setLoading(false);}
+  }
+  if (['uncertain', 'in_flight'].includes(item.review)) {
+    const reconcile = ghsa => change('/api/submission/reconcile', {...identity, advisory: ghsa}, 'Submission record updated.');
+    return <section className="stack"><Heading level="4" size="small">Reconcile submission</Heading>
+      <BodyShort>Check GitHub before changing this record. An unresolved submission cannot be sent again.</BodyShort>
+      <div className="form-row"><TextField label="GitHub advisory ID" value={advisory} onChange={e => setAdvisory(e.target.value)}/>
+        <Button disabled={busy || !advisory.trim()} onClick={() => reconcile(advisory.trim())}>Verified submitted</Button>
+        <Button variant="secondary" disabled={busy} onClick={() => {if (confirm('Did you verify on GitHub that no report exists?')) reconcile('');}}>Verified not submitted</Button></div></section>;
+  }
+  if (item.review !== 'open' || !item.verified) return null;
+  return <section className="stack"><div className="form-row"><Select label="Submission type" disabled={busy || loading} value={mode} onChange={e => {setMode(e.target.value); setPreview(null);}}><option value="report">Private report</option><option value="advisory">Draft advisory</option></Select>
+    <Button variant="secondary" loading={loading} disabled={busy} onClick={prepare}>Preview submission</Button></div>
+    {error && <BodyShort role="alert">{error}</BodyShort>}
+    {preview && <><Heading level="4" size="small">GitHub payload for {item.repo}</Heading><pre className="finding-content">{JSON.stringify(preview.payload, null, 2)}</pre>
+      <div><Button disabled={busy} onClick={() => change('/api/submission/send', {...identity, mode, digest: preview.digest}, 'Submitted to GitHub.')}>{mode === 'report' ? 'Send private report' : 'Create draft advisory'}</Button></div></>}
+  </section>;
+}
+
+function FindingDetail({ item, change, busy, request }) {
   const fields = [['Severity', 'severity'], ['Confidence', 'confidence'], ['Category', 'category'], ['CWE', 'cwe'], ['Language', 'language'],
     ['Created', 'created_at'], ['Updated', 'updated_at'], ['GitHub', 'github'], ['Patch', 'patch']];
   const decision = item.review === 'open' ? 'irrelevant' : 'open';
@@ -21,15 +48,61 @@ function FindingDetail({ item, change, busy }) {
     {item.advisory && <ExternalLink href={`https://github.com/${item.repo}/security/advisories/${item.advisory}`}>{item.advisory}</ExternalLink>}
     {item.pull && <ExternalLink href={item.pull}>Open patch pull request</ExternalLink>}
     {['open', 'irrelevant'].includes(item.review) && <div><Button size="small" variant="secondary" disabled={busy} onClick={() => change('/api/review', {repo: item.repo, id: item.id, decision}, `${item.id}: ${reviewNames[decision]}`)}>{decision === 'open' ? 'Restore to open' : 'Mark irrelevant'}</Button></div>}
+    <Submission item={item} change={change} busy={busy} request={request}/>
   </div>;
 }
 
-function Records({ data, busy, change }) {
+function ModelCatalog({ request }) {
+  const [models, setModels] = useState([]), [loading, setLoading] = useState(false), [status, setStatus] = useState('');
+  async function load() {
+    setLoading(true);
+    try {
+      const ids = await request('/api/models');
+      setModels(ids); setStatus(`${ids.length} model suggestions loaded.`);
+    } catch (error) {setStatus(error.message);}
+    finally {setLoading(false);}
+  }
+  return <div className="model-catalog-status"><datalist id="model-options">{models.map(id => <option key={id} value={id}/>)}</datalist>
+    <Button size="small" variant="tertiary" loading={loading} onClick={load}>{models.length ? 'Refresh model suggestions' : 'Load OpenRouter model suggestions'}</Button>
+    <BodyShort size="small" role="status">{status}</BodyShort></div>;
+}
+
+function ModelForm({ repo = null, saved, busy, change, inherited }) {
+  const [value, setValue] = useState(saved || '');
+  useEffect(() => {setValue(saved || '');}, [repo, saved]);
+  async function save(event) {
+    event.preventDefault();
+    await change('/api/patch-model', {repo, model: value.trim()}, 'Patch model saved.');
+  }
+  return <form className="form-row" onSubmit={save}><TextField className="grow" label={repo ? 'Project patch model' : 'Default patch model'} value={value} placeholder="author/model" list="model-options"
+    description={repo ? `Leave blank to inherit ${inherited || 'the worker default'}.` : 'Leave blank to use the worker environment or its built-in default.'} onChange={e => setValue(e.target.value)}/>
+    <Button type="submit" disabled={busy || value.trim() === (saved || '')}>Save model</Button></form>;
+}
+
+function ProjectSettings({ row, data, busy, change, close }) {
+  const dialog = useRef(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {dialog.current.showModal();}, []);
+  return <dialog ref={dialog} onClose={close} aria-labelledby="override-heading" className="project-dialog"><div className="stack">
+    <Heading id="override-heading" level="2" size="medium">Overrides for {row.repo}</Heading>
+    <ModelForm repo={row.repo} saved={row.model} inherited={data.default_model} busy={busy} change={async (...args) => {const ok = await change(...args); if (ok) close(); else setFailed(true); return ok;}}/>
+    {failed && <BodyShort role="alert">Override not saved. Check the model ID and try again.</BodyShort>}
+    <div><Button variant="secondary" onClick={close}>Close</Button></div>
+  </div></dialog>;
+}
+
+function Records({ data, busy, change, request }) {
   const [query, setQuery] = useState(() => new URLSearchParams(location.search).get('project') || '');
   const [filter, setFilter] = useState('');
   const [sortOrder, setSort] = useState([{columnId: findingsPage ? 'created_at' : 'repo', direction: findingsPage ? 'desc' : 'asc'}]);
   const [expanded, setExpanded] = useState([]);
   const [page, setPage] = useState(1);
+  const [target, setTarget] = useState('');
+  const [editing, setEditing] = useState(null);
+  const edited = editing && data.projects.find(r => r.repo === editing && r.visibility !== 'Unlisted');
+  function updatePool(repo, action) {
+    return change('/api/targets', {repo, action}, action === 'add' ? 'Target is in the project pool.' : 'Target removed. Saved findings were kept.');
+  }
   function visibility(row) {
     const show = row.visibility === 'Private';
     if (!show || window.confirm(`List ${row.repo} on the public status page?`)) {
@@ -43,7 +116,13 @@ function Records({ data, busy, change }) {
   ] : [
     {id: 'repo', header: 'Project', isRowHeader: true, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
     {id: 'visibility', header: 'Public listing'}, {id: 'count', header: 'Findings', align: 'right'},
-    {id: 'actions', header: 'Actions', bodyCell: r => r.visibility !== 'Unlisted' && <Button size="small" variant="secondary" disabled={busy} onClick={() => visibility(r)}>{r.visibility === 'Private' ? 'Show publicly' : 'Hide'}</Button>},
+    {id: 'running', header: 'Activity', bodyCell: r => r.running ? 'Running' : 'Idle'},
+    {id: 'spend', header: 'Est. spend', align: 'right', bodyCell: r => Number.isFinite(r.spend) ? formatUsd(r.spend) : '—'},
+    {id: 'actions', header: 'Actions', bodyCell: r => r.visibility === 'Unlisted'
+      ? <Button size="small" variant="secondary" disabled={busy} onClick={() => updatePool(r.repo, 'add')}>Restore target</Button>
+      : <div className="table-actions"><Button size="small" variant="secondary" disabled={busy} onClick={() => visibility(r)}>{r.visibility === 'Private' ? 'Show publicly' : 'Hide'}</Button>
+        <Button size="small" variant="secondary" disabled={busy} onClick={() => setEditing(r.repo)}>Overrides</Button>
+        <Button size="small" variant="tertiary" disabled={busy} onClick={() => {if (confirm(`Remove ${r.repo} from the pool? Saved findings and settings will be kept.`)) updatePool(r.repo, 'remove');}}>Remove</Button></div>},
   ];
   const gridColumns = columns.map(c => ({bodyCell: r => r[c.id], isSortable: c.id !== 'actions', ...c}));
   const search = query.trim().toLowerCase();
@@ -52,22 +131,26 @@ function Records({ data, busy, change }) {
   const pages = Math.max(1, Math.ceil(rows.length / 20));
   const current = Math.min(page, pages);
   const label = findingsPage ? 'Findings' : 'Projects';
-  const detailsPanel = {expandedRowIds: expanded, onExpandedRowIdsChange: setExpanded, getContent: item => <FindingDetail item={item} busy={busy} change={change}/>};
-  return <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'}>
+  const detailsPanel = {expandedRowIds: expanded, onExpandedRowIdsChange: setExpanded, getContent: item => <FindingDetail key={idFor(item)} item={item} busy={busy} change={change} request={request}/>};
+  return <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'} action={!findingsPage && <SpendTotal amount={data.total_spend_usd}/>}>
     <FilterableGrid label={label} query={query} onQueryChange={q => {setQuery(q); setPage(1);}} data={rows.slice((current - 1) * 20, current * 20)} columns={gridColumns}
       filters={findingsPage && <Select size="small" label="Review decision" hideLabel value={filter} onChange={e => {setFilter(e.target.value); setPage(1);}}><option value="">All decisions</option>{Object.entries(reviewNames).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</Select>}
       defaultSettings={gridDefaults(gridColumns)} getRowId={idFor} tableProps={{layout: 'auto', sorting: {sortOrder, onSortOrderChange: value => {setSort(value); setPage(1);}}, ...(findingsPage && {detailsPanel}), emptyContent: `No matching ${label.toLowerCase()}.`}} />
     {pages > 1 && <Pagination className="findings-pagination" page={current} count={pages} onPageChange={setPage} srHeading={{tag: 'h2', text: 'Record pages'}} />}
+    {!findingsPage && <form className="form-row add-target" onSubmit={async e => {e.preventDefault(); if (await updatePool(target.trim(), 'add')) setTarget('');}}>
+      <TextField className="grow" label="Add a target" placeholder="owner/repository" description="Enter a repository or GitHub URL. New targets start private; restored targets keep their visibility." value={target} onChange={e => setTarget(e.target.value)} required/>
+      <Button type="submit" disabled={busy || !target.trim()}>Add target</Button></form>}
+    {edited && <ProjectSettings row={edited} data={data} busy={busy} change={change} close={() => setEditing(null)}/>}
   </Panel>;
 }
 
-function GithubSettings({ saved, change, busy }) {
+function GithubSettings({ saved, preview, change, busy }) {
   const [value, setValue] = useState('');
   async function save(event) {
     event.preventDefault();
     if (await change('/api/github-token', {token: value.trim()}, 'GitHub token saved.')) setValue('');
   }
-  return <Panel title="GitHub access" description={saved ? 'A dashboard token is saved for the patch worker.' : 'Save a token for the patch worker to access private advisories.'}>
+  return <Panel title="GitHub access" description={saved ? `Saved token: ${preview}. Used by the patch worker.` : 'Save a token for the patch worker to access private advisories.'}>
     <form className="form-row" onSubmit={save}><TextField type="password" autoComplete="new-password" label={saved ? 'Replacement GitHub token' : 'GitHub token'} value={value} onChange={e => setValue(e.target.value)} />
       <Button disabled={busy || !value.trim()} type="submit">Save token</Button>
       {saved && <Button type="button" variant="tertiary" disabled={busy} onClick={() => {if (confirm('Remove the saved GitHub token?')) change('/api/github-token', {token: null}, 'GitHub token removed.');}}>Remove token</Button>}
@@ -93,8 +176,9 @@ function Desk() {
   async function refresh(path, body, success) {
     setBusy(true); setMessage(null);
     try {
-      if (path) await request(path, body);
+      const result = path && await request(path, body);
       setData(await request('/api/inventory'));
+      if (path === '/api/submission/send' && result.status !== 'submitted') throw Error(result.status === 'uncertain' ? 'Outcome unknown. Check GitHub before reconciling.' : `GitHub rejected the submission (HTTP ${result.code}).`);
       if (success) setMessage({text: success});
       return true;
     } catch (error) {setMessage({error: true, text: error.message}); return false;}
@@ -109,7 +193,8 @@ function Desk() {
       action={data && <div className="table-actions"><Button variant="secondary" loading={busy} onClick={() => refresh()}>Refresh</Button><Button variant="tertiary" disabled={busy} onClick={lock}>Lock</Button></div>}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <><Records data={data} change={refresh} busy={busy}/>{!findingsPage && <GithubSettings saved={data.github_token_saved} change={refresh} busy={busy}/>}</>}
+      : <><Records data={data} change={refresh} request={request} busy={busy}/>{!findingsPage && <><Panel title="Patch settings"><ModelForm saved={data.default_model} busy={busy} change={refresh}/><ModelCatalog request={request}/></Panel>
+        <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/></>}</>}
   </Shell>;
 }
 createRoot(document.getElementById('root')).render(<Desk/>);

@@ -41,6 +41,7 @@ body { margin: 0; }
 .record-fields dt { font-weight: 600; }
 .record-fields dd { margin: 0; }
 .report-text { max-width: 76ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-dialog { width: min(38rem, 90vw); border: 1px solid currentColor; padding: clamp(1rem, 4vw, 2.5rem); }
 .site-nav a[aria-current="page"] { border-color: #17493e; color: var(--ax-text-neutral); font-weight: 600; }
 .main-content { width: 100%; max-width: var(--content-width); margin-inline: auto; padding: var(--ax-space-48) var(--page-gutter) var(--ax-space-64); }
 .page-intro { display: flex; justify-content: space-between; align-items: center; gap: var(--ax-space-24); flex-wrap: wrap; margin-bottom: var(--ax-space-40); }
