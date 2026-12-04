@@ -1,0 +1,56 @@
+# Private workspaces, reports, transcripts, and runtime state
+/runs/
+/targets/
+/codecome/
+/state/
+/runtime/
+/archive/
+/tmp/
+
+# Credentials and local environment overrides
+.env
+.env.*
+*.env
+*.env.*
+.envrc
+.envrc.*
+.netrc
+.npmrc
+*.envrc
+*.key
+*.pem
+*.p12
+*.pfx
+*.token
+id_rsa
+id_ed25519
+
+# Runtime configuration and its atomic-write scratch files
+/config/repos.txt
+/config/repos.txt.*
+/config/openrouter.key.*
+/config/openrouter.model
+/config/openrouter.model.*
+/config/github.token.*
+/config/schedule.json
+/config/schedule.json.*
+/config/scan-overrides.json
+/config/scan-overrides.json.*
+/config/scan-overrides.lock
+/config/target-visibility.json
+/config/target-visibility.lock
+/config/.target-visibility-*
+
+# Local databases, dependencies, and caches
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+node_modules/
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.DS_Store

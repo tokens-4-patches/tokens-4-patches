@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Prepare and optionally publish a defensive fix for one accepted advisory."""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import quote, urlencode
+
+import model_config
+import patch_agent
+
+REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")
+GHSA = re.compile(r"GHSA-[23456789cfghjmpqrvwx]{4}(?:-[23456789cfghjmpqrvwx]{4}){2}")
+SHA = re.compile(r"[0-9a-f]{40}")
+SECTIONS = {"Summary", "Target context", "Affected code", "Root cause analysis", "Remediation idea"}
+TITLE = "Proposed security fix"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def github(token, repo, endpoint, payload=None):
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}{endpoint}",
+        data=json.dumps(payload).encode() if payload is not None else None,
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                 "User-Agent": "tokens-4-patches", "Content-Type": "application/json",
+                 "X-GitHub-Api-Version": "2022-11-28"},
+    )
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=20) as response:
+        return json.loads(response.read(1024 * 1024))
+
+
+def repository(value):
+    return isinstance(value, str) and REPO.fullmatch(value) and value.split("/")[1] not in (".", "..")
+
+
+def object_id(value):
+    if not isinstance(value, str) or not SHA.fullmatch(value):
+        raise ValueError("GitHub returned an invalid commit ID.")
+    return value
+
+
+def advisory(token, repo, ghsa):
+    data = github(token, repo, f"/security-advisories/{ghsa}")
+    submission = data.get("submission") or {}
+    fork = data.get("private_fork") or {}
+    name, fork_id = fork.get("full_name"), fork.get("id")
+    if (data.get("ghsa_id") != ghsa or data.get("state") != "draft" or submission.get("accepted") is not True
+            or fork.get("private") is not True or not repository(name) or name.casefold() == repo.casefold()
+            or type(fork_id) is not int or fork_id <= 0):
+        raise patch_agent.NeedsReview("The report needs to be accepted and have a separate temporary private fork.")
+    return data, {"name": name, "id": fork_id}
+
+
+def branch_sha(token, repo, branch, *, optional=False):
+    try:
+        branch = github(token, repo, f"/branches/{quote(branch, safe='')}")
+    except urllib.error.HTTPError as exc:
+        if not optional or exc.code != 404:
+            raise
+        exc.close()
+        return None
+    return object_id(branch["commit"]["sha"])
+
+
+def pull_url(fork, pull):
+    number = pull.get("number")
+    if type(number) is not int or number <= 0:
+        raise ValueError("GitHub returned an invalid pull request number.")
+    return f"https://github.com/{fork}/pull/{number}"
+
+
+def create_commit(objects, parent, edits):
+    patch_agent.git(objects, "read-tree", parent)
+    index = bytearray()
+    for path, content in edits.items():
+        blob = patch_agent.git(objects, "hash-object", "-w", "--stdin", data=content.encode()).strip()
+        index.extend(b"100644 " + blob + b"\t" + path.encode() + b"\0")
+    patch_agent.git(objects, "update-index", "-z", "--index-info", data=bytes(index))
+    tree = patch_agent.git(objects, "write-tree").decode().strip()
+    commit = patch_agent.git(objects, "-c", "user.name=tokens-4-patches",
+                             "-c", "user.email=tokens-4-patches@users.noreply.github.com",
+                             "commit-tree", tree, "-p", parent, "-m", TITLE).decode().strip()
+    return object_id(commit)
+
+
+def run(directory, job, save, token, key, model, repo, ghsa, publish):
+    data, fork = advisory(token, repo, ghsa)
+    name = fork["name"]
+    metadata = github(token, name, "")
+    if metadata.get("id") != fork["id"] or metadata.get("private") is not True:
+        raise patch_agent.NeedsReview("The temporary private fork could not be verified.")
+    base = metadata.get("default_branch")
+    if not isinstance(base, str) or not base:
+        raise ValueError("The private fork has no default branch.")
+    branch = f"tokens-4-patches/{ghsa.lower()}"
+    existing_pull = github(token, name, "/pulls?" + urlencode({"state": "all", "head": f"{name.split('/')[0]}:{branch}"}))
+    if existing_pull:
+        return {"status": "pull_request_opened", "url": pull_url(name, existing_pull[0])}
+    parent = branch_sha(token, name, base)
+    open_pulls = "/pulls?" + urlencode({"state": "open", "base": base, "per_page": 1})
+    if publish and github(token, name, open_pulls):
+        raise patch_agent.NeedsReview("There is already an open pull request targeting the private fork's default branch.")
+    new_identity = {"fork": fork, "base": base, "parent": parent}
+    existing = branch_sha(token, name, branch, optional=True) if publish else None
+    if existing and (any(job.get(field) != value for field, value in new_identity.items()) or existing != job.get("commit")):
+        raise patch_agent.NeedsReview("The private patch branch already exists with different work.")
+    if any(job.get(field) != value for field, value in new_identity.items()):
+        job.clear()
+        job.update(new_identity)
+    objects = directory / f"git-{fork['id']}-{parent}"
+    if not publish or not job.get("commit"):
+        if not key:
+            raise patch_agent.NeedsReview("Set OPENROUTER_API_KEY to generate the patch proposal.")
+        description = data.get("description") or ""
+        sections = re.split(r"^## ([^\n]+)\n", description, flags=re.M)
+        notes = {heading: text.strip()[:4000] for heading, text in zip(sections[1::2], sections[2::2]) if heading in SECTIONS}
+        if not notes:
+            raise patch_agent.NeedsReview("The advisory has no remediation sections to investigate.")
+        save("preparing", "Investigating the tracked source")
+        edits = patch_agent.propose(directory, token, key, model, repo, ghsa, fork, parent, notes, {})
+        if not publish:
+            return {"status": "proposal_ready", "files": sorted(edits)}
+        save("preparing", "Preparing the Git commit")
+        patch_agent.fetch_revision(objects, token, name, parent)
+        job["commit"] = create_commit(objects, parent, edits)
+        save("preparing", "Commit saved; ready to publish")
+
+    if (advisory(token, repo, ghsa)[1] != fork or github(token, name, "").get("default_branch") != base
+            or branch_sha(token, name, base) != parent):
+        raise patch_agent.NeedsReview("The advisory fork or its base changed while preparing the patch.")
+    ref = f"refs/heads/{branch}"
+    if existing is None:
+        save("publishing", "Creating the private patch branch")
+        patch_agent.git(objects, "push", f"--force-with-lease={ref}:",
+                        f"https://github.com/{name}.git", f"{object_id(job['commit'])}:{ref}", token=token)
+    if (advisory(token, repo, ghsa)[1] != fork or github(token, name, "").get("default_branch") != base
+            or branch_sha(token, name, base) != parent
+            or branch_sha(token, name, branch) != job["commit"]):
+        raise patch_agent.NeedsReview("The private fork branches changed before PR creation.")
+    if github(token, name, open_pulls):
+        raise patch_agent.NeedsReview("There is already an open pull request targeting the private fork's default branch.")
+    save("publishing", "Opening the private draft PR")
+    pull = github(token, name, "/pulls", {"head": branch, "base": base, "draft": True, "title": TITLE,
+                  "body": f"Defensive patch for {ghsa}. Source applicability was checked. Project tests were not run."})
+    return {"status": "pull_request_opened", "url": pull_url(name, pull)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", help="parent repository (owner/name)")
+    parser.add_argument("ghsa", help="accepted GitHub advisory ID")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--publish", action="store_true", help="push the fix and open a draft PR in the private fork")
+    mode.add_argument("--status", action="store_true", help="show the saved job status")
+    parser.add_argument("--state", type=Path, default=Path("state"))
+    parser.add_argument("--model", default=os.environ.get("OPENROUTER_MODEL", model_config.DEFAULT))
+    args = parser.parse_args()
+    if not repository(args.repo) or not GHSA.fullmatch(args.ghsa):
+        parser.error("expected owner/repo and a GHSA ID")
+    identity = hashlib.sha256(f"{args.repo.casefold()}#{args.ghsa}".encode()).hexdigest()
+    directory = args.state.resolve() / identity
+    status_file = directory / "job.json"
+    if args.status:
+        print(status_file.read_text() if status_file.is_file() else '{"status": "not_started"}')
+        return 0
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        parser.error("set GITHUB_TOKEN")
+    try:
+        model = model_config.normalize(args.model)
+    except ValueError as exc:
+        parser.error(str(exc))
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (directory / "job.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("This patch job is already running.", file=sys.stderr)
+            return 1
+        job = json.loads(status_file.read_text()) if status_file.is_file() else {}
+
+        def save(status, step=None, **result):
+            job.update(status=status, step=step, **result)
+            temp = status_file.with_suffix(".tmp")
+            temp.write_text(json.dumps(job, indent=2) + "\n")
+            temp.replace(status_file)
+
+        try:
+            result = run(directory, job, save, token, os.environ.get("OPENROUTER_API_KEY", "").strip(),
+                         model, args.repo, args.ghsa, args.publish)
+        except patch_agent.NeedsReview as exc:
+            result = {"status": "needs_review", "step": str(exc)}
+        except urllib.error.HTTPError as exc:
+            result = {"status": "retryable_error", "step": f"GitHub returned HTTP {exc.code} during {job.get('step') or 'advisory lookup'}."}
+            exc.close()
+        except patch_agent.AgentUnavailable as exc:
+            result = {"status": "retryable_error", "step": str(exc)}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            result = {"status": "retryable_error", "step": "Could not complete the recorded job step."}
+        save(**result)
+        print(json.dumps(result, indent=2))
+        return 0 if result["status"] in ("proposal_ready", "pull_request_opened") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

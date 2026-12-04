@@ -1,0 +1,12 @@
+[Unit]
+Description=tokens-4-patches public project status
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/tokens-4-patches/t4p public-status --port 8767
+Restart=on-failure
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

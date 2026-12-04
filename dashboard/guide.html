@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Operator guide | {{brand}}</title>
+  <link rel="stylesheet" href="/dashboard.css">
+</head>
+<body class="site-shell">
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/">{{brand}}</a>
+      <nav class="site-nav" aria-label="Dashboard">
+        <a href="/">Patch status</a>
+        <a href="/guide/" aria-current="page">Operator guide</a>
+      </nav>
+    </div>
+  </header>
+  <main class="main-content">
+    <header class="page-intro">
+      <h1>Operator guide</h1>
+      <p class="intro-text">Use the local remediation worker for an accepted advisory with a temporary private fork.</p>
+    </header>
+
+    <section class="guide" aria-labelledby="workflow-title">
+      <h2 id="workflow-title">Review a defensive patch</h2>
+      <ol class="workflow">
+        <li>
+          <h3>Prepare a proposal</h3>
+          <p>Run the worker with the parent repository and accepted advisory ID. Use the same state directory for the dashboard and worker.</p>
+          <pre><code>python3 scripts/remediate.py owner/repo GHSA-2345-6789-cfgh --state state</code></pre>
+        </li>
+        <li>
+          <h3>Check the saved status</h3>
+          <p>Use <a href="/">Patch status</a> or the worker's status command. An intermediate status records the last saved step.</p>
+          <pre><code>python3 scripts/remediate.py owner/repo GHSA-2345-6789-cfgh --state state --status</code></pre>
+        </li>
+        <li>
+          <h3>Review the draft</h3>
+          <p>When a private draft pull request exists, the status view links to it. Review the changes and run the project tests before merging.</p>
+        </li>
+      </ol>
+    </section>
+  </main>
+  <footer class="site-footer"><p>Read-only view of local patch-job state</p></footer>
+</body>
+</html>

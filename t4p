@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+state_dir=${T4P_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/tokens-4-patches}
+data_root=${T4P_DATA_ROOT:-$state_dir}
+
+case ${1:-help} in
+  deploy)
+    shift
+    installer=$root/bootstrap/install.sh
+    if [[ ! -f $installer ]]; then
+      installer=$PWD/bootstrap/install.sh
+    fi
+    if [[ ! -f $installer || ! -f ${installer%/bootstrap/install.sh}/scripts/remediate.py ]]; then
+      printf 'Run t4p deploy from a tokens-4-patches checkout.\n' >&2
+      exit 1
+    fi
+    exec bash "$installer" "$@"
+    ;;
+  remediate|status)
+    command=$1
+    shift
+    umask 077
+    if [[ $command == remediate ]]; then
+      env_file=${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env
+      if [[ -f $env_file ]]; then
+        set -a
+        # The local operator owns this file; its contents use Bash syntax.
+        source "$env_file"
+        set +a
+      fi
+      if [[ -z ${OPENCODE_V1_BIN:-} && -x $root/runtime/opencode ]]; then
+        export OPENCODE_V1_BIN="$root/runtime/opencode"
+      fi
+      exec python3 "$root/scripts/remediate.py" --state "$state_dir" "$@"
+    fi
+    exec python3 "$root/scripts/remediate.py" --state "$state_dir" --status "$@"
+    ;;
+  dashboard)
+    shift
+    exec python3 "$root/scripts/serve_dashboard.py" --state "$state_dir" "$@"
+    ;;
+  public-status)
+    shift
+    exec python3 "$root/scripts/serve_status.py" --runs "$data_root/runs" \
+      --config "$data_root/config/repos.txt" --state "$data_root/state" \
+      --spend-db "$data_root/state/opencode-v1/data/opencode/opencode.db" "$@"
+    ;;
+  review)
+    shift
+    exec python3 "$root/scripts/serve_review.py" --db "$data_root/state/findings.sqlite3" "$@"
+    ;;
+  help|-h|--help)
+    cat <<'EOF'
+Usage:
+  t4p deploy [--with-runtime] [--no-service]
+  t4p remediate OWNER/REPO GHSA-ID [--publish] [--model MODEL]
+  t4p status OWNER/REPO GHSA-ID
+  t4p dashboard [--port PORT] [--brand NAME]
+  t4p public-status [--port PORT]
+  t4p review [--port PORT] [--db PATH]
+EOF
+    ;;
+  *)
+    printf 'Unknown command: %s (see t4p help)\n' "$1" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,17 @@
+{
+  "name": "tokens-4-patches",
+  "private": true,
+  "scripts": {
+    "build": "npm run build:status",
+    "build:status": "esbuild frontend/status.jsx --bundle --minify --format=iife --outfile=web/ui.js --loader:.woff2=dataurl"
+  },
+  "dependencies": {
+    "@navikt/ds-css": "8.24.0",
+    "@navikt/ds-react": "8.24.0",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}

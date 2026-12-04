@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Serve the status page and a regenerated /status.json.
+
+The public API exposes the project pool, active runners, and estimated spend.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from collect_status import read_json, runner_lock_held
+from repo_config import normalize, parse
+from spend import DEFAULT_DB, project_spend, total_project_spend
+import target_visibility
+
+WEB_ROOT = Path(__file__).resolve().parent.parent / "web"
+DEFAULT_CONFIG = WEB_ROOT.parent / "config/repos.txt"
+
+# Small explicit map: avoids platform mimetypes DB differences entirely.
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def public_cycle(state: Path, ordered_pool: list[str] | None) -> dict:
+    """Expose only live scheduler state, the next cycle time and public repo names."""
+    unavailable = {"status": "unavailable", "next_run": None, "queue": None}
+    try:
+        with (state / "loop.lock").open("r") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                return unavailable
+        info = read_json(state / "loop.json")
+        if not isinstance(info, dict):
+            return unavailable
+        status = info.get("status")
+        if info.get("enabled") is False or status == "disabled":
+            return {"status": "disabled", "next_run": None, "queue": None}
+        if info.get("enabled") is not True:
+            return unavailable
+        if status == "running":
+            try:
+                queue = json.loads((state / "cycle-queue.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                queue = None
+            if not isinstance(queue, list) or ordered_pool is None:
+                queue = None
+            else:
+                allowed = set(ordered_pool)
+                queue = [repo for repo in queue if isinstance(repo, str) and repo in allowed]
+            return {"status": "running", "next_run": None, "queue": queue}
+        if status not in ("waiting", "done"):
+            return unavailable
+        next_run = info.get("next_run")
+        if isinstance(next_run, bool) or not isinstance(next_run, int) or next_run <= 0:
+            return unavailable
+        return {"status": "waiting", "next_run": next_run, "queue": ordered_pool}
+    except (OSError, UnicodeError):
+        return unavailable
+
+
+def public_status(runs_dir: Path, db: Path = DEFAULT_DB, config: Path = DEFAULT_CONFIG,
+                  state: Path | None = None) -> dict:
+    """Build a strict public allowlist; do not expose private run metadata."""
+    try:
+        visibility = target_visibility.load(config)
+    except (OSError, ValueError, UnicodeError):
+        # Never expose names if a saved privacy choice cannot be read.
+        return {"running": [], "pool": None, "spend_usd": None, "total_spend_usd": None,
+                "cycle": {"status": "unavailable", "next_run": None, "queue": None}}
+    running = set()
+    workspaces = {}
+    if runs_dir.is_dir():
+        for work in runs_dir.iterdir():
+            if not work.is_dir() or work.name.startswith("."):
+                continue
+            repo = read_json(work / "meta.json").get("repo")
+            if not isinstance(repo, str):
+                continue
+            try:
+                repo = normalize(repo)
+            except ValueError:
+                continue
+            workspaces[str(work.resolve())] = repo
+            if runner_lock_held(work) is True:
+                running.add(repo)
+    spend = project_spend(db, workspaces)
+    try:
+        configured = parse(config.read_text(encoding="utf-8"))
+        ordered_pool = [repo for repo in configured if visibility.get(repo, True)]
+    except (OSError, UnicodeError):
+        ordered_pool = None
+    public_repos = set(ordered_pool or [])
+    return {
+        "running": sorted(running & public_repos),
+        "pool": sorted(public_repos) if ordered_pool is not None else None,
+        "cycle": public_cycle(state if state is not None else runs_dir.parent / "state", ordered_pool),
+        "total_spend_usd": total_project_spend(spend),
+        "spend_usd": None if spend is None or ordered_pool is None else [
+            {"repo": repo, "estimated_usd": amount}
+            for repo, amount in sorted(spend.items()) if repo in public_repos
+        ],
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "tokens4patches/1"
+    protocol_version = "HTTP/1.1"
+
+    def __init__(self, *args, runs_dir: Path, spend_db: Path = DEFAULT_DB,
+                 config: Path = DEFAULT_CONFIG, state: Path | None = None, **kwargs):
+        self.runs_dir = runs_dir
+        self.spend_db = spend_db
+        self.config = config
+        self.state = state
+        super().__init__(*args, **kwargs)
+
+    def log_message(self, fmt: str, *args) -> None:  # quieter logs
+        print("%s - %s" % (self.address_string(), fmt % args), flush=True)
+
+    def _send(self, code: int, body: bytes, ctype: str, cache: str = "no-store") -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self.do_GET()
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = unquote(urlparse(self.path).path)
+
+        if path in ("/status.json", "/status"):
+            payload = public_status(self.runs_dir, self.spend_db, self.config, self.state)
+            body = json.dumps(payload).encode()
+            self._send(200, body, "application/json; charset=utf-8")
+            return
+
+        if path == "/healthz":
+            self._send(200, b"ok\n", "text/plain; charset=utf-8")
+            return
+
+        rel = "ui.html" if path in ("", "/", "/index.html") else path.lstrip("/")
+        if rel not in {"ui.html", "ui.js", "ui.css", "style.css", "app.js"}:
+            self._send(404, b"not found\n", "text/plain; charset=utf-8")
+            return
+        target = WEB_ROOT / rel
+        if target.is_symlink() or not target.is_file():
+            self._send(404, b"not found\n", "text/plain; charset=utf-8")
+            return
+
+        ctype = CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
+        # Bundles have stable URLs; revalidate so redeploys appear immediately.
+        self._send(200, target.read_bytes(), ctype, "no-cache")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runs", default=os.environ.get("RUNS_DIR", "runs"))
+    parser.add_argument("--config", default=str(DEFAULT_CONFIG), help="configured project pool")
+    parser.add_argument("--spend-db", default=str(DEFAULT_DB), help="OpenCode cost database")
+    parser.add_argument("--state", default=str(WEB_ROOT.parent / "state"), help="scheduler state directory")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8080)
+    args = parser.parse_args()
+
+    handler = partial(Handler, runs_dir=Path(args.runs).resolve(),
+                      config=Path(args.config).resolve(), spend_db=Path(args.spend_db).resolve(),
+                      state=Path(args.state).resolve())
+    httpd = ThreadingHTTPServer((args.host, args.port), handler)
+    print(f"status page on http://{args.host}:{args.port}/ (runs={args.runs})", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()

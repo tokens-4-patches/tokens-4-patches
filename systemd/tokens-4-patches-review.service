@@ -1,0 +1,12 @@
+[Unit]
+Description=tokens-4-patches local findings review
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/tokens-4-patches/t4p review
+Restart=on-failure
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

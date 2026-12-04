@@ -1,0 +1,49 @@
+import React from "react";
+import { Alert, BodyShort, Heading, Link } from "@navikt/ds-react";
+import "@navikt/ds-css";
+import "./theme.css";
+
+export function Shell({ area, children }) {
+  const statusLink = typeof location !== "undefined" && location.protocol === "https:" && location.port === "8443"
+    ? `https://${location.hostname}/` : null;
+  return <div className="site-shell" data-color-scheme="light">
+    <header><div className="header-inner">
+      <a className="brand" href="/">tokens4patches</a>
+      {area !== "status" && <nav className="site-nav" aria-label="Admin navigation">
+        <a href="/" aria-current={area === "admin" ? "page" : undefined}>Targets</a>
+        <a href="/findings.html" aria-current={area === "findings" ? "page" : undefined}>Findings</a>
+        {statusLink && <a href={statusLink}>Public status</a>}
+      </nav>}
+    </div></header>
+    <main className="main-content">{children}</main>
+  </div>;
+}
+
+export function PageIntro({ title, description, action, className = "" }) {
+  return <div className={`page-intro ${className}`}><div><Heading level="1" size="xlarge">{title}</Heading>{description && <BodyShort className="intro-text">{description}</BodyShort>}</div>{action}</div>;
+}
+
+export function Panel({ title, description, children, className = "", action }) {
+  return <section className={`panel ${className}`}>
+    {(title || description || action) && <div className="panel-heading"><div>{title && <Heading level="2" size="medium">{title}</Heading>}{description && <BodyShort className="muted">{description}</BodyShort>}</div>{action}</div>}
+    {children}
+  </section>;
+}
+
+export function Notice({ message }) {
+  return message ? <Alert variant={message.error ? "error" : "success"} size="small" role="status">{message.text}</Alert> : null;
+}
+
+export function ExternalLink({ href, children }) {
+  return <Link href={href} target="_blank" rel="noreferrer noopener">{children}</Link>;
+}
+
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+export const formatUsd = amount => usd.format(amount);
+
+export function SpendTotal({ amount }) {
+  return <dl className="spend-total">
+    <dt>Estimated total spend</dt>
+    <dd>{Number.isFinite(amount) ? formatUsd(amount) : "Unavailable"}</dd>
+  </dl>;
+}
