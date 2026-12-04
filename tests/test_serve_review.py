@@ -15,7 +15,7 @@ class FindingsReviewTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = Path(tmp.name) / 'sample #?.sqlite3'
-        self.server = make_server(self.db, port=0)
+        self.server = make_server(self.db, port=0, review_host='desk.example.ts.net:8443')
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(self.server.server_close)
@@ -72,6 +72,12 @@ class FindingsReviewTest(unittest.TestCase):
 
     def test_routes_and_methods(self):
         self.assertEqual(self.request('GET', headers={'Host': 'nonlocal.invalid'})[0], 403)
+        private_host = {'Host': 'desk.example.ts.net:8443'}
+        status, _, page = self.request('GET', '/findings.html', private_host)
+        self.assertEqual(status, 200)
+        self.assertEqual(page, self.request()[2])
+        self.assertEqual(self.request('GET', '/review.css', private_host)[0], 200)
+        self.assertEqual(self.request('GET', '/findings.html', {'Host': 'desk.example.ts.net'})[0], 403)
         self.assertEqual(self.request('GET', '/review.css')[0], 200)
         self.assertEqual(self.request('HEAD')[2], '')
         for route in ('/../scripts/serve_review.py', '/findings.sqlite3', '/api/findings'):

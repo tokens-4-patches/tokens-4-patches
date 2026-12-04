@@ -36,6 +36,8 @@ For a remote host, for example, run `ssh -N -L 8765:127.0.0.1:8765 user@host` an
 
 The deployed public status page is included in `web/` and can be served without Node. To change the public view, edit `frontend/` and run `t4p deploy`. The findings review page summarizes review decisions and submissions from the SQLite database; it does not display private finding text.
 
+For an operator-configured, tailnet-only proxy to findings review, route a separate HTTPS port to `127.0.0.1:8766` and set `T4P_REVIEW_HOST` to the exact external `hostname:port` in the review service's environment. Both `/findings.html` and `/` serve the review summary. Keep this route separate from the public Funnel.
+
 ## Configure credentials
 
 Supply `GITHUB_TOKEN` and `OPENROUTER_API_KEY` in your shell, or put them in `${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env` using Bash assignments. Create the file with mode `0600`. You can also set `OPENROUTER_MODEL` and `OPENCODE_V1_BIN` there. The `t4p remediate` wrapper reads this file; the dashboard and status command do not. Use a GitHub credential with access to the advisory and its temporary private fork, including write access if you intend to publish. The installer copies source and a user-service unit; credentials, state, and the downloaded executable live outside the checkout.

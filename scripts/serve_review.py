@@ -2,6 +2,7 @@
 """Serve review and submission counts from a read-only findings database."""
 
 import argparse
+import os
 import sqlite3
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,7 +66,7 @@ def render_summary(counts):
                                  'with <code>--db</code> and the path to a findings database.</p>')
 
 
-def make_server(db_path=None, port=8766):
+def make_server(db_path=None, port=8766, review_host=None):
     template = Template((ASSETS / 'index.html').read_text(encoding='utf-8'))
     stylesheet = (ASSETS / 'review.css').read_bytes()
 
@@ -85,13 +86,12 @@ def make_server(db_path=None, port=8766):
                 self.wfile.write(body)
 
         def do_GET(self):
-            if self.headers.get('Host') not in {
-                f'{host}:{self.server.server_port}' for host in ('127.0.0.1', 'localhost')
-            }:
+            hosts = self.headers.get_all('Host', [])
+            if len(hosts) != 1 or hosts[0] not in self.server.allowed_hosts:
                 self.respond(403, b'Local requests only.', 'text/plain')
             elif self.path == '/review.css':
                 self.respond(200, stylesheet, 'text/css; charset=utf-8')
-            elif self.path == '/':
+            elif self.path in ('/', '/findings.html'):
                 try:
                     summary = render_summary(read_counts(db_path))
                     status = 200
@@ -105,7 +105,11 @@ def make_server(db_path=None, port=8766):
 
         do_HEAD = do_GET
 
-    return ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server.allowed_hosts = {f'{host}:{server.server_port}' for host in ('127.0.0.1', 'localhost')}
+    if review_host:
+        server.allowed_hosts.add(review_host)
+    return server
 
 
 def main():
@@ -115,7 +119,7 @@ def main():
     parser.add_argument('--db', type=Path, help='Findings database or consistent snapshot (optional)')
     parser.add_argument('--port', type=int, default=8766)
     args = parser.parse_args()
-    with make_server(args.db, args.port) as server:
+    with make_server(args.db, args.port, os.environ.get('T4P_REVIEW_HOST')) as server:
         print(f'Findings review: http://127.0.0.1:{server.server_port}/', flush=True)
         notify_listening(server)
         try:
