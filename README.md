@@ -11,7 +11,9 @@ bash bootstrap/install.sh --with-runtime
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`--with-runtime` needs `curl`, `tar`, and `sha256sum`. It downloads and verifies OpenCode 1.19.6 for Linux x86-64 or ARM64. If you already have a compatible OpenCode 1.x binary, omit `--with-runtime` and set `OPENCODE_V1_BIN` to its absolute path if needed. The installer enables three systemd user services. On a host without a systemd user session, add `--no-service` and run the commands below yourself. To update the installation, run `t4p deploy` from the updated checkout.
+`--with-runtime` needs `curl`, `tar`, and `sha256sum`. It downloads and verifies OpenCode 1.19.6 for Linux x86-64 or ARM64. If you already have a compatible OpenCode 1.x binary, omit `--with-runtime` and set `OPENCODE_V1_BIN` to its absolute path if needed. The installer enables three systemd user services. On a host without a systemd user session, add `--no-service` and run the commands below yourself.
+
+After updating the checkout, run `t4p deploy` from any directory. The launcher remembers the last checkout you deployed. To switch checkouts, or reconnect one after moving it, run `./t4p deploy` from its root.
 
 To have the dashboards start at boot without logging in, enable lingering for the service account with `loginctl enable-linger "$USER"`.
 

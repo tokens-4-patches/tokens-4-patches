@@ -8,15 +8,13 @@ data_root=${T4P_DATA_ROOT:-$state_dir}
 case ${1:-help} in
   deploy)
     shift
-    installer=$root/bootstrap/install.sh
-    if [[ ! -f $installer ]]; then
-      installer=$PWD/bootstrap/install.sh
-    fi
-    if [[ ! -f $installer || ! -f ${installer%/bootstrap/install.sh}/scripts/remediate.py ]]; then
-      printf 'Run t4p deploy from a tokens-4-patches checkout.\n' >&2
-      exit 1
-    fi
-    exec bash "$installer" "$@"
+    for checkout in "$root" "$PWD" "$root/source-checkout"; do
+      if [[ -f $checkout/bootstrap/install.sh && -f $checkout/scripts/remediate.py ]]; then
+        exec bash "$checkout/bootstrap/install.sh" "$@"
+      fi
+    done
+    printf 'Source checkout unavailable. Run ./t4p deploy from your tokens-4-patches checkout to reconnect it.\n' >&2
+    exit 1
     ;;
   remediate|status)
     command=$1

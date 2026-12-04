@@ -18,6 +18,7 @@ done
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 destination=$HOME/.local/share/tokens-4-patches
+source_link=$destination/source-checkout
 bin_dir=$HOME/.local/bin
 unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 units=(tokens-4-patches-{dashboard,review,public-status}.service)
@@ -38,6 +39,10 @@ for file in "$root/t4p" "$root"/scripts/{serve_dashboard,serve_status,serve_revi
     exit 1
   fi
 done
+if [[ -e $source_link && ! -L $source_link ]]; then
+  printf 'Refusing to replace an existing path: %s\n' "$source_link" >&2
+  exit 1
+fi
 if [[ -e $bin_dir/t4p || -L $bin_dir/t4p ]]; then
   if [[ ! -L $bin_dir/t4p || $(readlink -- "$bin_dir/t4p") != "$destination/t4p" ]]; then
     printf 'Refusing to overwrite an existing launcher: %s\n' "$bin_dir/t4p" >&2
@@ -102,4 +107,5 @@ if (( with_service )); then
   systemctl --user enable "${units[@]}"
   systemctl --user restart "${units[@]}"
 fi
-printf 'Installed launcher: %s/t4p\n' "$bin_dir"
+ln -sfnT -- "$root" "$source_link"
+printf 'Deployed from: %s\nInstalled launcher: %s/t4p\n' "$root" "$bin_dir"
