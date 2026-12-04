@@ -6,7 +6,7 @@ export const gridDefaults = columns => ({
   rowDensity: "standard",
   textSize: "small",
   zebraStripes: false,
-  columnDividers: true,
+  columnDividers: false,
   truncateContent: false,
   columnDisplay: columns.map(column => ({ id: column.id, visible: column.isRowHeader || column.id === "actions" ? "always" : true })),
 });

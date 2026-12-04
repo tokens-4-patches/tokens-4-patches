@@ -7,9 +7,14 @@ import { compareGridRows, FilterableGrid, gridDefaults } from "./grid";
 const projectKey = item => item.repo;
 const columns = [
   { id: "repo", header: "Project", isRowHeader: true, isSortable: true, bodyCell: item => item.repo },
+  { id: "position", header: "Scan order", isSortable: true, align: "right", bodyCell: item => item.order },
   { id: "cost", header: "Estimated spend", isSortable: true, align: "right", bodyCell: item => item.cost == null ? item.spendAvailable ? "No recorded spend" : "Unavailable" : formatUsd(item.cost) },
 ];
 const defaultSettings = gridDefaults(columns);
+
+function Working({ children }) {
+  return <span className="working"><span className="spinner" aria-hidden="true" />{children}</span>;
+}
 
 function NextCycle({ timestamp }) {
   const [now, setNow] = useState(Date.now);
@@ -47,7 +52,7 @@ function NextCycle({ timestamp }) {
   </div>;
 }
 
-function ScanSchedule({ cycle, running, loading, loaded }) {
+function ScanSchedule({ cycle, running, loading, loaded, stale }) {
   const next = cycle?.status === "waiting" && Number.isFinite(cycle.next_run) ? cycle.next_run * 1000 : NaN;
   const scheduled = Number.isFinite(new Date(next).getTime());
   const inProgress = cycle?.status === "running";
@@ -55,23 +60,17 @@ function ScanSchedule({ cycle, running, loading, loaded }) {
     : inProgress ? "Cycle in progress" : "Schedule unavailable";
 
   return <div className="scan-overview">
-    <section className="scan-schedule">
-      <Heading level="2" size="medium">Next scan cycle</Heading>
-      {scheduled ? <NextCycle timestamp={next} /> : <BodyShort className="cycle-state">{message}</BodyShort>}
-    </section>
     <div className="scan-activity">
       <section>
-        <Heading level="2" size="small">Running now</Heading>
-        {running.length ? <ul className="scan-list" role="list">{running.map(repo => <li key={repo}>{repo}</li>)}</ul>
-          : <BodyShort size="small" className="muted">{loaded ? "No scans running." : loading ? "Loading scans." : "Scan activity unavailable."}</BodyShort>}
+        <Heading level="2" size="medium">{stale ? "Running at last update" : "Running now"}</Heading>
+        {running.length ? <ul className="scan-list" role="list">{running.map(repo => <li key={repo}>{stale ? repo : <Working>{repo}</Working>}</li>)}</ul>
+          : <BodyShort className="muted">{loaded ? "No public projects running." : loading ? <Working>Checking activity</Working> : "Activity unavailable."}</BodyShort>}
       </section>
-      {(scheduled || inProgress) && <section>
-        <Heading level="2" size="small">Scan queue</Heading>
-        {Array.isArray(cycle.queue) && cycle.queue.length
-          ? <ol className="scan-list scan-queue">{cycle.queue.map((repo, index) => <li key={`${repo}-${index}`}>{repo}</li>)}</ol>
-          : <BodyShort size="small" className="muted">{Array.isArray(cycle.queue) ? "No targets queued." : "Queue unavailable."}</BodyShort>}
-      </section>}
     </div>
+    <section className="scan-schedule">
+      <Heading level="2" size="medium">Next scan cycle</Heading>
+      {scheduled ? <NextCycle timestamp={next} /> : <BodyShort className="cycle-state">{inProgress && !stale ? <Working>{message}</Working> : message}</BodyShort>}
+    </section>
   </div>;
 }
 
@@ -79,7 +78,7 @@ function StatusPage() {
   const [data, setData] = useState(null);
   const [failures, setFailures] = useState(0);
   const [query, setQuery] = useState("");
-  const [sortOrder, setSortOrder] = useState([{ columnId: "repo", direction: "asc" }]);
+  const [sortOrder, setSortOrder] = useState([{ columnId: "position", direction: "asc" }]);
   useEffect(() => {
     let active = true;
     async function refresh() {
@@ -101,22 +100,32 @@ function StatusPage() {
   const costs = new Map();
   if (spendAvailable) for (const entry of data.spend_usd) if (entry && typeof entry.repo === "string" && typeof entry.estimated_usd === "number" && Number.isFinite(entry.estimated_usd)) costs.set(entry.repo, entry.estimated_usd);
   const filter = query.trim().toLowerCase();
+  const queue = data?.cycle?.queue;
+  const positions = new Map();
+  if (Array.isArray(queue)) {
+    queue.filter(repo => pool.has(repo)).forEach((repo, index) => {
+      if (!positions.has(repo)) positions.set(repo, []);
+      positions.get(repo).push(index + 1);
+    });
+  }
+  const noPosition = Array.isArray(queue) || data?.cycle?.status === "disabled" ? "Not queued" : "Unavailable";
   const rows = [...pool].filter(repo => repo.toLowerCase().includes(filter))
-    .map(repo => ({ repo, cost: costs.get(repo), spendAvailable }));
+    .map(repo => ({ repo, cost: costs.get(repo), spendAvailable, position: positions.get(repo)?.[0],
+      order: positions.get(repo)?.join(", ") ?? noPosition }));
   rows.sort((a, b) => compareGridRows(a, b, sortOrder, item => item, projectKey));
   const total = data && "total_spend_usd" in data ? data.total_spend_usd
     : spendAvailable ? [...costs.values()].reduce((sum, cost) => sum + cost, 0) : null;
   const loading = !data && failures < 2;
   return <Shell area="status">
-    <PageIntro title="Scan status" className="status-intro" action={<SpendTotal amount={total} />} />
+    <PageIntro title="Project activity" description="Running work and recorded usage across the project pool." className="status-intro" action={<SpendTotal amount={total} loading={loading} />} />
     {failures >= 2 && <Alert variant="warning">{data ? "Status could not be refreshed. Showing the last update." : "Status unavailable. Retrying shortly."}</Alert>}
-    <ScanSchedule cycle={data?.cycle} running={running} loading={loading} loaded={Boolean(data)} />
+    <ScanSchedule cycle={data?.cycle} running={running} loading={loading} loaded={Boolean(data)} stale={failures >= 2} />
     <Panel title="Projects">
       {data && !poolAvailable && <Alert variant="warning" size="small">Project pool is unavailable.</Alert>}
       <FilterableGrid label="Projects" data={rows} columns={columns} getRowId={projectKey} defaultSettings={defaultSettings}
         query={query} onQueryChange={setQuery} isLoading={loading}
         tableProps={{ layout: "auto", sorting: { sortOrder, onSortOrderChange: setSortOrder },
-          loadingContent: { variant: "content", content: "Loading projects." },
+          loadingContent: { variant: "content", content: <Working>Loading projects</Working> },
           emptyContent: !data ? "Projects unavailable." : pool.size ? "No matching projects." : "No projects to show." }} />
     </Panel>
   </Shell>;

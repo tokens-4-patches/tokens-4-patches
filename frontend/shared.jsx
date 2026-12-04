@@ -8,7 +8,8 @@ export function Shell({ area, children }) {
     ? `https://${location.hostname}/` : null;
   return <div className="site-shell" data-color-scheme="light">
     <header><div className="header-inner">
-      <a className="brand" href="/">tokens4patches</a>
+       <a className="brand" href="/">tokens/4/patches</a>
+       {area === "status" && <span className="edition">Public status</span>}
       {area !== "status" && <nav className="site-nav" aria-label="Admin navigation">
         <a href="/" aria-current={area === "admin" ? "page" : undefined}>Targets</a>
         <a href="/findings.html" aria-current={area === "findings" ? "page" : undefined}>Findings</a>
@@ -41,9 +42,10 @@ export function ExternalLink({ href, children }) {
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 export const formatUsd = amount => usd.format(amount);
 
-export function SpendTotal({ amount }) {
+export function SpendTotal({ amount, loading }) {
   return <dl className="spend-total">
     <dt>Estimated total spend</dt>
-    <dd>{Number.isFinite(amount) ? formatUsd(amount) : "Unavailable"}</dd>
+    <dd>{loading ? "Loading" : Number.isFinite(amount) ? formatUsd(amount) : "Unavailable"}</dd>
+    <dd className="spend-note">Recorded OpenRouter estimates in USD</dd>
   </dl>;
 }
