@@ -14,7 +14,7 @@ Deploy builds the public dashboard from the locked frontend dependencies, reuses
 
 After updating the checkout, run `t4p deploy` from any directory (`~/.local/bin` must be on `PATH`). The launcher remembers the last checkout you deployed. To switch checkouts, or reconnect one after moving it, run `./t4p deploy` from its root.
 
-Tailscale access is for the public status view only. In an interactive terminal, deploy offers to install Tailscale from its official Linux installer and start browser login if needed. On a signed-in host it keeps or creates a tailnet-only HTTPS route on port `8444` and prints the URL. It preserves existing routes and does not enable public Funnel access. If Tailscale is unavailable or needs administrator approval, the local dashboards still work.
+Tailscale access is for the public status view only. In an interactive terminal, deploy offers to install Tailscale from its official Linux installer and start browser login if needed. If the hostname's default HTTPS route already points to the public status service, deploy prints that URL. Otherwise it keeps or creates a tailnet-only route on port `8444`. It preserves existing routes and does not enable public Funnel access. If Tailscale is unavailable or needs administrator approval, the local dashboards still work.
 
 | Deploy option | When to use it |
 | --- | --- |

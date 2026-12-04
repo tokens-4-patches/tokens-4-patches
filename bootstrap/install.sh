@@ -42,7 +42,7 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
 }
 git --version >/dev/null
 for file in "$root/t4p" "$root"/scripts/{serve_dashboard,serve_status,serve_review,service_ready,remediate}.py \
-            "$root"/dashboard/{index.html,guide.html,dashboard.css,status.js} "$root/web/ui.html"; do
+            "$root"/dashboard/{index.html,guide.html,dashboard.css,status.js} "$root/web/index.html"; do
   if [[ ! -f $file ]]; then
     printf 'Missing installer input: %s\n' "$file" >&2
     exit 1

@@ -3,59 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark light">
-  <title>tokens/4/patches — status</title>
-  <link rel="stylesheet" href="style.css?v=5">
+  <title>Project activity | tokens/4/patches</title>
+  <link rel="stylesheet" href="/ui.css?v=1">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <h1>tokens<span class="sep">/</span>4<span class="sep">/</span>patches</h1>
-      <p class="tagline">agentic vulnerability hunt · disposable host · local sandboxes only</p>
-    </div>
-    <div class="topmeta">
-      <span id="freshness" class="pill pill-wait" role="status" aria-live="polite">connecting…</span>
-    </div>
-  </header>
-
-  <main>
-    <section class="runs" aria-labelledby="runs-title">
-      <div class="section-head">
-        <h2 id="runs-title">Currently running</h2>
-      </div>
-
-      <div id="cards" class="grid" aria-live="polite"></div>
-
-      <p id="empty" class="empty" hidden>
-        No repositories running right now.
-      </p>
-      <p id="error" class="error" hidden>
-        Could not reach <code>status.json</code>. Showing the last known snapshot.
-      </p>
-    </section>
-    <section class="runs spend" aria-labelledby="spend-title">
-      <div class="section-head"><h2 id="spend-title">Project pool &amp; estimated spend</h2></div>
-      <p class="spend-note">Configured projects and previously recorded spend, whether running or not. OpenCode estimates are in USD; actual OpenRouter charges may differ.</p>
-      <p id="pool-warning" class="error" hidden>Project pool is unavailable.</p>
-      <div id="spend-cards" class="grid" aria-live="polite"></div>
-      <p id="spend-empty" class="empty">Waiting for spend data…</p>
-    </section>
-  </main>
-
-  <footer class="foot">
-    <span>read-only status</span>
-    <span><a href="/status.json">status.json</a> · refresh 15s</span>
-  </footer>
-
-  <template id="card-tpl">
-    <article class="card">
-      <header class="card-head">
-        <h3 class="repo"></h3>
-        <span class="badge"></span>
-      </header>
-    </article>
-  </template>
-
-  <script src="app.js?v=5"></script>
+  <div id="root"></div>
+  <noscript>The status page requires JavaScript. <a href="/status.json">View status data</a>.</noscript>
+  <script src="/ui.js?v=1" defer></script>
 </body>
 </html>

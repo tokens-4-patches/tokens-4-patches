@@ -194,8 +194,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, b"ok\n", "text/plain; charset=utf-8")
             return
 
-        rel = "ui.html" if path in ("", "/", "/index.html") else path.lstrip("/")
-        if rel not in {"ui.html", "ui.js", "ui.css", "style.css", "app.js"}:
+        rel = "index.html" if path in ("", "/", "/ui.html") else path.lstrip("/")
+        if rel not in {"index.html", "ui.js", "ui.css"}:
             self._send(404, b"not found\n", "text/plain; charset=utf-8")
             return
         target = WEB_ROOT / rel

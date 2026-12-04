@@ -166,6 +166,14 @@ def setup():
     config, etag = request(CONFIG)
     if config is None:  # tailscaled returns JSON null before the first Serve mapping
         config = {}
+    # Respect a canonical HTTPS route the operator already pointed at public status.
+    # Do not create a second listener or change the operator's exposure choice.
+    canonical = f'{name}:443'
+    if (config.get('TCP', {}).get('443') == {'HTTPS': True}
+            and config.get('Web', {}).get(canonical, {}).get('Handlers', {}).get('/') == {'Proxy': UPSTREAM}):
+        access = 'public Funnel' if config.get('AllowFunnel', {}).get(canonical) else 'tailnet only'
+        print(f'Keeping existing Tailscale route ({access}): https://{name}/')
+        return
     state = route_state(config, hostport)
     if state == 'occupied':
         raise Unavailable(f'port {PORT} is reserved by another Serve or Funnel configuration; review the collision.')

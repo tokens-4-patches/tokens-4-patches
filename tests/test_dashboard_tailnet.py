@@ -170,6 +170,13 @@ DENIED=0 exec "$@"
         self.invoke('--tailnet-required')
         self.assertEqual(self.server.posts, [READY])
 
+    def test_existing_canonical_status_route_prevents_duplicate_listener(self):
+        self.server.config['Web'][HOST + ':443'] = WEB
+        for funnel in (True, False):
+            self.server.config['AllowFunnel'][HOST + ':443'] = funnel
+            self.assertIn(f'https://{HOST}/', self.invoke('--tailnet-required').stdout)
+        self.assertEqual(self.server.posts, [])
+
     def test_port_collisions_are_never_written(self):
         for config in [
             {'TCP': {'8444': {'TCPForward': '127.0.0.1:9000'}}},
