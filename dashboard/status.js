@@ -36,6 +36,7 @@ form.addEventListener("submit", async (event) => {
   pullRequest.hidden = true;
   pullRequest.removeAttribute("href");
   button.setAttribute("aria-disabled", "true");
+  button.textContent = "Checking status";
   show("Checking status", "Reading the local job state.");
 
   try {
@@ -57,6 +58,7 @@ form.addEventListener("submit", async (event) => {
     show("Status unavailable", "Check that the dashboard can read the worker state directory, then try again.");
   } finally {
     button.removeAttribute("aria-disabled");
+    button.textContent = "Check status";
   }
 });
 

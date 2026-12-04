@@ -29,12 +29,12 @@
         <li>
           <h3>Prepare a proposal</h3>
           <p>Run the worker with the parent repository and accepted advisory ID. Use the same state directory for the dashboard and worker.</p>
-          <pre><code>python3 scripts/remediate.py owner/repo GHSA-2345-6789-cfgh --state state</code></pre>
+          <pre><code>t4p remediate owner/repo GHSA-2345-6789-cfgh</code></pre>
         </li>
         <li>
           <h3>Check the saved status</h3>
           <p>Use <a href="/">Patch status</a> or the worker's status command. An intermediate status records the last saved step.</p>
-          <pre><code>python3 scripts/remediate.py owner/repo GHSA-2345-6789-cfgh --state state --status</code></pre>
+          <pre><code>t4p status owner/repo GHSA-2345-6789-cfgh</code></pre>
         </li>
         <li>
           <h3>Review the draft</h3>
