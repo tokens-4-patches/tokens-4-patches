@@ -49,6 +49,7 @@ id_ed25519
 *.db
 *.db-*
 node_modules/
+/.frontend-build.*/
 .venv/
 __pycache__/
 .pytest_cache/

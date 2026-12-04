@@ -2,14 +2,19 @@
 set -euo pipefail
 umask 077
 
-with_runtime=0
+force_runtime=0
 with_service=1
+build=1
+tailnet=auto
 for arg in "$@"; do
   case $arg in
-    --with-runtime) with_runtime=1 ;;
+    --with-runtime) force_runtime=1 ;;
     --no-service) with_service=0 ;;
+    --prebuilt) build=0 ;;
+    --no-tailscale) tailnet=off ;;
+    --tailnet-required) tailnet=required ;;
     -h|--help)
-      printf 'Usage: bash bootstrap/install.sh [--with-runtime] [--no-service]\n'
+      printf 'Usage: t4p deploy [--prebuilt] [--with-runtime] [--no-service] [--no-tailscale | --tailnet-required]\n'
       exit 0
       ;;
     *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
@@ -27,13 +32,17 @@ if (( EUID == 0 )); then
   printf 'Run this installer as the account that will operate t4p.\n' >&2
   exit 1
 fi
+if (( ! with_service )) && [[ $tailnet == required ]]; then
+  printf '%s\n' '--tailnet-required needs running services; remove --no-service.' >&2
+  exit 2
+fi
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
   printf 'Python 3.11 or later is required.\n' >&2
   exit 1
 }
 git --version >/dev/null
-for file in "$root/t4p" "$root"/scripts/{serve_dashboard,serve_status,serve_review,remediate}.py \
-            "$root"/dashboard/{index.html,guide.html,dashboard.css,status.js} "$root"/web/{ui.html,ui.js,ui.css}; do
+for file in "$root/t4p" "$root"/scripts/{serve_dashboard,serve_status,serve_review,service_ready,remediate}.py \
+            "$root"/dashboard/{index.html,guide.html,dashboard.css,status.js} "$root/web/ui.html"; do
   if [[ ! -f $file ]]; then
     printf 'Missing installer input: %s\n' "$file" >&2
     exit 1
@@ -50,6 +59,7 @@ if [[ -e $bin_dir/t4p || -L $bin_dir/t4p ]]; then
   fi
 fi
 if (( with_service )); then
+  command -v curl >/dev/null || { printf 'curl is required for dashboard checks.\n' >&2; exit 1; }
   systemctl --user show-environment >/dev/null || {
     printf 'A systemd user session is required; use --no-service to install without one.\n' >&2
     exit 1
@@ -74,17 +84,63 @@ install_runtime() (
   trap 'rm -f -- "$scratch/$asset" "$scratch/opencode"; rmdir -- "$scratch"' EXIT
   url=https://github.com/anomalyco/opencode/releases/download/v$version/$asset
   curl --fail --silent --show-error --location --retry 2 --output "$scratch/$asset" "$url"
-  printf '%s  %s\n' "$digest" "$scratch/$asset" | sha256sum --check --status
+  printf '%s  %s\n' "$digest" "$scratch/$asset" | sha256sum --check
   tar -xOzf "$scratch/$asset" opencode > "$scratch/opencode"
   chmod 700 -- "$scratch/opencode"
+  if [[ $("$scratch/opencode" --version) != "$version" ]]; then
+    printf 'The downloaded runtime could not run as OpenCode %s on this host.\n' "$version" >&2
+    exit 1
+  fi
   mv -fT -- "$scratch/opencode" "$destination/runtime/opencode"
 )
 
-if (( with_runtime )); then
-  install_runtime
-fi
+offer_tailscale_install() (
+  if command -v tailscale >/dev/null || [[ ! -t 0 ]]; then
+    return
+  fi
+  printf 'Install Tailscale on this host with the official tailscale.com Linux installer (uses sudo)? [y/N] ' >&2
+  read -r answer || return 0
+  case $answer in y|Y|yes|YES) ;; *) return 0 ;; esac
+  installer=$(mktemp)
+  trap 'rm -f -- "$installer"' EXIT
+  curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+    --output "$installer" https://tailscale.com/install.sh
+  sh "$installer"
+)
+
 install -d -m 700 -- "$destination"
 printf 'Deploying from %s to %s\n' "$root" "$destination"
+exec 9>"$destination/.deploy.lock"
+flock -n 9 || { printf 'Another deployment is running for this account.\n' >&2; exit 1; }
+
+if (( build )); then
+  printf 'Building public dashboard from package-lock.json.\n'
+  bash "$root/scripts/build_frontend.sh"
+else
+  printf 'Using the prebuilt public dashboard.\n'
+fi
+for asset in "$root"/web/{ui.js,ui.css}; do
+  [[ -s $asset ]] || { printf 'Missing frontend build output: %s\n' "$asset" >&2; exit 1; }
+done
+
+runtime=''
+if (( ! force_runtime )); then
+  for binary in "$destination/runtime/opencode" /usr/local/bin/opencode1 "$HOME/.opencode-v1/bin/opencode"; do
+    if [[ -x $binary ]] && [[ $("$binary" --version 2>/dev/null) == 1.19.6 ]]; then
+      runtime=$binary
+      break
+    fi
+    # The launcher prefers the bundled binary whenever present. Replace a bad
+    # bundle instead of silently selecting a fallback it would never use.
+    [[ $binary != "$destination/runtime/opencode" || ! -e $binary ]] || break
+  done
+fi
+if [[ -z $runtime ]]; then
+  printf 'Installing verified patch runtime (OpenCode 1.19.6).\n'
+  install_runtime
+  runtime=$destination/runtime/opencode
+fi
+printf 'Patch runtime: %s (1.19.6)\n' "$runtime"
 # Running shells and systemd may open the launcher during a redeploy.
 # Publish a complete copy with a rename instead of rewriting the live file.
 new_launcher=$(mktemp "$destination/.t4p.XXXXXXXX")
@@ -105,22 +161,48 @@ if [[ ! -L $bin_dir/t4p ]]; then
 fi
 
 if (( with_service )); then
+  printf 'Installing and restarting user services.\n'
   mkdir -p -- "$unit_dir"
   for unit in "${units[@]}"; do
     install -m 644 -- "$root/systemd/$unit" "$unit_dir/$unit"
   done
   systemctl --user daemon-reload
   systemctl --user enable "${units[@]}"
+  if command -v loginctl >/dev/null && [[ $(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null) == no ]]; then
+    if ! loginctl --no-ask-password enable-linger "$(id -un)"; then
+      printf 'Services may stop after logout. For unattended boot, enable lingering for %s.\n' "$(id -un)" >&2
+    fi
+  fi
   systemctl --user restart "${units[@]}"
   for unit in "${units[@]}"; do
     if ! systemctl --user is-active --quiet "$unit"; then
       printf 'Deployment failed: check systemctl --user status %s\n' "$unit" >&2
       exit 1
     fi
-    printf '%s: %s\n' "$unit" "$(systemctl --user show "$unit" --property=StatusText --value)"
+    status=$(systemctl --user show "$unit" --property=StatusText --value)
+    url=${status#Listening on }
+    if [[ $url != http://* ]] || ! curl --noproxy '*' --max-time 10 --fail --silent --show-error --output /dev/null -- "$url"; then
+      printf 'HTTP check failed for %s (%s).\n' "$unit" "$status" >&2
+      exit 1
+    fi
+    printf '%s: HTTP OK at %s\n' "$unit" "$url"
+    if [[ $unit == tokens-4-patches-public-status.service ]]; then
+      public_url=$url
+    fi
   done
+  if [[ $tailnet == off ]]; then
+    printf 'Tailscale skipped (--no-tailscale).\n'
+  elif [[ $public_url != http://127.0.0.1:8767/ ]]; then
+    printf 'Tailscale skipped: public status uses a custom address (%s).\n' "$public_url" >&2
+    [[ $tailnet != required ]] || exit 1
+  else
+    offer_tailscale_install
+    tailnet_args=()
+    [[ $tailnet != required ]] || tailnet_args+=(--tailnet-required)
+    python3 "$root/bootstrap/dashboard_tailnet.py" "${tailnet_args[@]}"
+  fi
 else
-  printf 'Services skipped (--no-service).\n'
+  printf 'Services and Tailscale skipped (--no-service).\n'
 fi
 ln -sfnT -- "$root" "$source_link"
 printf 'Deployment complete. Launcher: %s/t4p\n' "$bin_dir"

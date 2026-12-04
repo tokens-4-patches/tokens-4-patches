@@ -1,7 +1,7 @@
 # Recovering tokens-4-patches
 
 1. Clone this repository into a new checkout and run `python3 -m unittest discover -s tests`.
-2. Run `bash bootstrap/install.sh --with-runtime` as the account that will operate it. For a recovery check without systemd, add `--no-service`.
+2. Run `./t4p deploy` as the account that will operate it. This rebuilds the frontend, ensures the pinned patch runtime is available, starts the services, and checks Tailscale access. For a recovery check without systemd, add `--no-service`.
 3. Restore the GitHub and OpenRouter credentials from your password manager. For a file-based setup, put them in `${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env` with mode `0600`.
 4. To resume jobs, restore the complete `${XDG_STATE_HOME:-$HOME/.local/state}/tokens-4-patches` directory with ownership restricted to the operator. Stop active jobs before taking a backup, or capture a consistent filesystem snapshot. This directory contains private advisory content, source snapshots, proposals, and OpenCode sessions. Store the backup encrypted and outside Git. A fresh install can start new jobs without it.
 5. Run `~/.local/bin/t4p status owner/repo GHSA-2345-6789-cfgh` for a known job. A clean instance returns `not_started`. Check the dashboard with `systemctl --user status tokens-4-patches-dashboard.service`, or start it with `~/.local/bin/t4p dashboard` if you installed without the service.

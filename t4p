@@ -52,7 +52,7 @@ case ${1:-help} in
   help|-h|--help)
     cat <<'EOF'
 Usage:
-  t4p deploy [--with-runtime] [--no-service]
+  t4p deploy [--prebuilt] [--with-runtime] [--no-service] [--no-tailscale | --tailnet-required]
   t4p remediate OWNER/REPO GHSA-ID [--publish] [--model MODEL]
   t4p status OWNER/REPO GHSA-ID
   t4p dashboard [--port PORT] [--brand NAME]

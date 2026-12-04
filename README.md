@@ -4,18 +4,25 @@ Self-hosted dashboards and tools for reviewing security findings and preparing p
 
 ## Install on a fresh host
 
-Use a Linux account with Bash, Git, and Python 3.11 or later. Run from the checkout:
+On a Linux host with Bash, Git, Python 3.11+, `curl`, `tar`, `sha256sum`, `flock`, and a systemd user session, run this from the checkout as the account that will operate the services:
 
 ```sh
-bash bootstrap/install.sh --with-runtime
-export PATH="$HOME/.local/bin:$PATH"
+./t4p deploy
 ```
 
-`--with-runtime` needs `curl`, `tar`, and `sha256sum`. It downloads and verifies OpenCode 1.19.6 for Linux x86-64 or ARM64. If you already have a compatible OpenCode 1.x binary, omit `--with-runtime` and set `OPENCODE_V1_BIN` to its absolute path if needed. The installer enables three systemd user services. On a host without a systemd user session, add `--no-service` and run the commands below yourself.
+Deploy builds the public dashboard from the locked frontend dependencies, reuses OpenCode 1.19.6 or downloads and verifies it on Linux x86-64 or ARM64, installs the app, and enables and restarts its three user services. It checks each dashboard over HTTP before checking Tailscale. Where permitted, it enables lingering so the services start at boot without an SSH login. The first build or runtime download requires internet access.
 
-After updating the checkout, run `t4p deploy` from any directory. The launcher remembers the last checkout you deployed. To switch checkouts, or reconnect one after moving it, run `./t4p deploy` from its root.
+After updating the checkout, run `t4p deploy` from any directory (`~/.local/bin` must be on `PATH`). The launcher remembers the last checkout you deployed. To switch checkouts, or reconnect one after moving it, run `./t4p deploy` from its root.
 
-To have the dashboards start at boot without logging in, enable lingering for the service account with `loginctl enable-linger "$USER"`.
+Tailscale access is for the public status view only. In an interactive terminal, deploy offers to install Tailscale from its official Linux installer and start browser login if needed. On a signed-in host it keeps or creates a tailnet-only HTTPS route on port `8444` and prints the URL. It preserves existing routes and does not enable public Funnel access. If Tailscale is unavailable or needs administrator approval, the local dashboards still work.
+
+| Deploy option | When to use it |
+| --- | --- |
+| `--tailnet-required` | Fail the deployment if the tailnet route cannot be verified. |
+| `--no-tailscale` | Leave network configuration alone. |
+| `--prebuilt` | Use the checked-in public dashboard bundle without rebuilding. |
+| `--no-service` | Install the files without starting services or configuring Tailscale. |
+| `--with-runtime` | Force a fresh verified installation of the pinned OpenCode runtime. |
 
 ## Dashboards
 
@@ -27,7 +34,7 @@ To have the dashboards start at boot without logging in, enable lingering for th
 
 For a remote host, for example, run `ssh -N -L 8765:127.0.0.1:8765 user@host` and open `http://127.0.0.1:8765/`. The status and review commands can read an existing deployment's data in place by setting `T4P_DATA_ROOT` to its root directory. A new installation has no projects, findings, or saved jobs. The read-only views display recorded activity; this distribution does not include the legacy scan scheduler or automated exploit pipeline.
 
-The deployed public status page is included in `web/` and can be served without Node. Its React source is in `frontend/`. To change the public view, run `npm ci --include=dev` and `npm run build:status` from the checkout, then `t4p deploy`. The findings review page summarizes review decisions and submissions from the SQLite database; it does not display private finding text.
+The deployed public status page is included in `web/` and can be served without Node. To change the public view, edit `frontend/` and run `t4p deploy`. The findings review page summarizes review decisions and submissions from the SQLite database; it does not display private finding text.
 
 ## Configure credentials
 
