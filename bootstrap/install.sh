@@ -114,12 +114,12 @@ exec 9>"$destination/.deploy.lock"
 flock -n 9 || { printf 'Another deployment is running for this account.\n' >&2; exit 1; }
 
 if (( build )); then
-  printf 'Building public dashboard from package-lock.json.\n'
+  printf 'Building public and private dashboards from package-lock.json.\n'
   bash "$root/scripts/build_frontend.sh"
 else
   printf 'Using the prebuilt public dashboard.\n'
 fi
-for asset in "$root"/web/{ui.js,ui.css}; do
+for asset in "$root"/web/{ui.js,ui.css} "$root"/review/{desk.js,desk.css}; do
   [[ -s $asset ]] || { printf 'Missing frontend build output: %s\n' "$asset" >&2; exit 1; }
 done
 

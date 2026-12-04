@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import github_credential
 import fcntl
 import hashlib
 import json
@@ -175,9 +176,9 @@ def main():
     if args.status:
         print(status_file.read_text() if status_file.is_file() else '{"status": "not_started"}')
         return 0
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    token = github_credential.worker_token()
     if not token:
-        parser.error("set GITHUB_TOKEN")
+        parser.error("save a GitHub token in the private dashboard or set GITHUB_TOKEN")
     try:
         model = model_config.normalize(args.model)
     except ValueError as exc:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild the two shipped public dashboard assets as the checkout owner.
+# Rebuild the shipped public and private dashboard bundles as the checkout owner.
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -52,16 +52,16 @@ cp frontend/*.{jsx,css} "$stage/frontend/"
 (
   cd "$stage"
   npm ci --include=dev --include=optional --ignore-scripts --no-audit --no-fund --prefer-offline
-  npm run build:status
+  npm run build
 )
 
-assets=(ui.css ui.js)
+assets=(web/ui.css web/ui.js review/desk.css review/desk.js)
 for asset in "${assets[@]}"; do
-  [[ -s "$stage/web/$asset" ]] || { echo "Build missing $asset" >&2; exit 1; }
+  [[ -s "$stage/$asset" ]] || { echo "Build missing $asset" >&2; exit 1; }
 done
 for asset in "${assets[@]}"; do
-  if ! cmp -s -- "$stage/web/$asset" "web/$asset"; then
-    chmod 644 "$stage/web/$asset"
-    mv -T -- "$stage/web/$asset" "web/$asset"
+  if ! cmp -s -- "$stage/$asset" "$asset"; then
+    chmod 644 "$stage/$asset"
+    mv -T -- "$stage/$asset" "$asset"
   fi
 done

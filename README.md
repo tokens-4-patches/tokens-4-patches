@@ -40,7 +40,7 @@ To set your own admin login token, add `ADMIN_TOKEN='your chosen token'` to `${X
 
 ## Configure credentials
 
-Supply `GITHUB_TOKEN` and `OPENROUTER_API_KEY` in your shell, or put them in `${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env` using Bash assignments. Create the file with mode `0600`. You can also set `OPENROUTER_MODEL` and `OPENCODE_V1_BIN` there. The `t4p remediate` wrapper reads this file; `t4p review` imports only `ADMIN_TOKEN` from it. Use a GitHub credential with access to the advisory and its temporary private fork, including write access if you intend to publish. The installer copies source and a user-service unit; credentials, state, and the downloaded executable live outside the checkout.
+Set `OPENROUTER_API_KEY` in your shell or in `${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env` using Bash assignments (mode `0600`). In the private admin dashboard, **GitHub access** lets you save, replace or remove the worker's GitHub token. The worker reads `github.token` from that same config directory; only if the file is absent does it use `GITHUB_TOKEN` from its environment. The dashboard never sends a saved token back to the browser. Use a GitHub credential with access to the advisory and its temporary private fork, including write access if you intend to publish. You can also set `OPENROUTER_MODEL` and `OPENCODE_V1_BIN` in `.env`. The `t4p remediate` wrapper reads this file; `t4p review` imports only `ADMIN_TOKEN` from it.
 
 ## Prepare and review a fix
 

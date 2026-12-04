@@ -14,7 +14,7 @@ class BuildFrontendTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "checkout"
-        for directory in ("scripts", "frontend", "web", "bin"):
+        for directory in ("scripts", "frontend", "web", "review", "bin"):
             (self.root / directory).mkdir(parents=True)
         self.script = self.root / "scripts/build_frontend.sh"
         shutil.copy2(SCRIPT, self.script)
@@ -24,8 +24,10 @@ class BuildFrontendTest(unittest.TestCase):
             "node": "exit 0",
             "npm": '''case "$1 $2" in
                 'ci '*) test -f package-lock.json ;;
-                'run build:status')
-                    mkdir -p web
+                'run build')
+                    mkdir -p web review
+                    echo generated > review/desk.css
+                    echo generated > review/desk.js
                     echo generated > web/ui.css
                     case "$RESULT" in
                         failed) exit 1 ;;

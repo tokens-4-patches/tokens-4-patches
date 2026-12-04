@@ -7,9 +7,11 @@ import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from serve_review import make_server
+import github_credential
 
 
 class FindingsReviewTest(unittest.TestCase):
@@ -97,6 +99,7 @@ class FindingsReviewTest(unittest.TestCase):
 
     def test_private_desk_indexes_findings_and_persists_only_authorized_changes(self):
         root = self.db.parent
+        self.enterContext(patch.dict('os.environ', XDG_CONFIG_HOME=str(root), GITHUB_TOKEN='fixture-environment'))
         work = root / 'runs/project'
         directory = work / 'itemdb/findings/PENDING'
         directory.mkdir(parents=True)
@@ -126,6 +129,16 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(inventory()['findings'][0]['review'], 'open')
         self.assertEqual(self.request('POST', '/api/visibility', headers, '{"repo":"owner/project","public":false}')[0], 200)
         self.assertEqual(inventory()['projects'][0]['visibility'], 'Private')
+        secret = 'fixture-dashboard-token'
+        body = json.dumps({'token': secret})
+        self.assertEqual(self.request('POST', '/api/github-token', body=body)[0], 401)
+        self.assertEqual(self.request('POST', '/api/github-token', headers, body)[0], 200)
+        self.assertEqual(github_credential.worker_token(), secret)
+        self.assertEqual(github_credential.path().stat().st_mode & 0o777, 0o600)
+        self.assertTrue(inventory()['github_token_saved'])
+        self.assertNotIn(secret, json.dumps(inventory()))
+        self.assertEqual(self.request('POST', '/api/github-token', headers, '{"token":null}')[0], 200)
+        self.assertEqual(github_credential.worker_token(), 'fixture-environment')
 
 
 if __name__ == '__main__':

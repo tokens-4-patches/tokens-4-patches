@@ -12,6 +12,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
+import github_credential
 
 from review_records import inventory, set_decision
 from target_visibility import set_public
@@ -97,7 +98,8 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
     template = Template((ASSETS / 'index.html').read_text(encoding='utf-8'))
     stylesheet = (ASSETS / 'review.css').read_bytes()
     admin_page = Template((ASSETS / 'admin.html').read_text())
-    admin_script = (ASSETS / 'admin.js').read_bytes()
+    admin_script = (ASSETS / 'desk.js').read_bytes()
+    admin_css = (ASSETS / 'desk.css').read_bytes()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -110,7 +112,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'no-referrer')
-            self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
+            self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; font-src 'self' data:; script-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
             self.end_headers()
             if self.command != 'HEAD':
                 self.wfile.write(body)
@@ -134,7 +136,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 return
             if data_root is None:
                 return self.respond(501, b'This summary is read-only.', 'text/plain')
-            if self.path not in ('/api/review', '/api/visibility'):
+            if self.path not in ('/api/review', '/api/visibility', '/api/github-token'):
                 return self.respond(404, b'Page not found.', 'text/plain')
             if not self.authorized():
                 return
@@ -143,11 +145,15 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 if not 0 < length <= 4096 or self.headers.get_content_type() != 'application/json':
                     raise ValueError
                 body = json.loads(self.rfile.read(length))
-                if self.path == '/api/visibility':
+                if self.path == '/api/github-token':
+                    github_credential.store(body['token'])
+                elif self.path == '/api/visibility':
                     set_public(data_root / 'config/repos.txt', body['repo'], body['public'])
                 else:
                     set_decision(data_root, db_path, body['repo'], body['id'], body['decision'])
             except (KeyError, TypeError, ValueError):
+                if self.path == '/api/github-token':
+                    return self.respond(400, b'Enter a GitHub token of 16 to 512 characters without spaces.', 'text/plain')
                 return self.respond(409, b'Change rejected. Refresh the list and check the current state.', 'text/plain')
             except (OSError, sqlite3.Error):
                 return self.respond(503, b'The decision could not be saved.', 'text/plain')
@@ -161,15 +167,19 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 if not self.authorized():
                     return
                 try:
-                    payload = json.dumps(inventory(data_root, db_path)).encode()
+                    records = inventory(data_root, db_path)
+                    records['github_token_saved'] = github_credential.path().is_file()
+                    payload = json.dumps(records).encode()
                 except (OSError, ValueError, sqlite3.Error):
                     return self.respond(503, b'Could not read the saved projects and findings.', 'text/plain')
                 self.respond(200, payload, 'application/json')
             elif path in ('/', '/findings', '/findings.html') and data_root is not None:
                 heading = 'Admin dashboard' if path == '/' else 'Findings'
                 self.respond(200, admin_page.substitute(heading=heading).encode(), 'text/html; charset=utf-8')
-            elif path == '/admin.js':
+            elif path == '/desk.js':
                 self.respond(200, admin_script, 'text/javascript; charset=utf-8')
+            elif path == '/desk.css':
+                self.respond(200, admin_css, 'text/css; charset=utf-8')
             elif path == '/review.css':
                 self.respond(200, stylesheet, 'text/css; charset=utf-8')
             elif path in ('/', '/findings.html', '/summary'):
