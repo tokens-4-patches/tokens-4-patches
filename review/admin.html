@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow"><title>$heading | tokens/4/patches</title>
+  <link rel="stylesheet" href="/review.css"><script defer src="/admin.js"></script>
+</head>
+<body>
+  <header><div class="header-inner"><strong class="brand">tokens/4/patches</strong>
+    <nav aria-label="Private dashboard"><a href="/">Dashboard</a><a href="/findings.html">Findings</a></nav>
+  </div></header>
+  <main>
+    <h1>$heading</h1>
+    <form id="login"><label for="token">Admin token</label><div class="controls"><input type="password" id="token" autocomplete="current-password" required><button>Unlock dashboard</button></div></form>
+    <p id="notice" role="status"></p>
+    <section id="desk" hidden>
+      <div class="controls"><label>Search <input id="search" type="search" placeholder="Project, title or ID"></label>
+        <label id="review-filter">Review <select id="filter"><option value="">All decisions</option><option>Open</option><option>Irrelevant</option><option>Submitted</option><option>Uncertain</option><option value="in_flight">In progress</option></select></label>
+        <button id="refresh">Refresh</button><button id="lock">Lock</button></div>
+      <div id="results"></div>
+    </section>
+  </main>
+</body></html>

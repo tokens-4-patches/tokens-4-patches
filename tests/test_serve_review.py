@@ -1,13 +1,15 @@
 import http.client
 import json
 import sqlite3
+import sys
 import tempfile
 import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
 
-from scripts.serve_review import make_server
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from serve_review import make_server
 
 
 class FindingsReviewTest(unittest.TestCase):
@@ -22,9 +24,9 @@ class FindingsReviewTest(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, method='GET', route='/', headers=None):
+    def request(self, method='GET', route='/', headers=None, body=None):
         with closing(http.client.HTTPConnection(*self.server.server_address, timeout=3)) as client:
-            client.request(method, route, headers=headers or {})
+            client.request(method, route, headers=headers or {}, body=body)
             response = client.getresponse()
             return response.status, response.headers, response.read().decode()
 
@@ -92,6 +94,38 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertNotIn(str(self.db), page)
         self.assertNotIn('private-fixture-sentinel', page)
+
+    def test_private_desk_indexes_findings_and_persists_only_authorized_changes(self):
+        root = self.db.parent
+        work = root / 'runs/project'
+        directory = work / 'itemdb/findings/PENDING'
+        directory.mkdir(parents=True)
+        (work / 'meta.json').write_text('{"repo":"owner/project"}')
+        (directory / 'CC-01-example.md').write_text('---\ntitle: Private example\n---\n## Summary\nReview this record.\n')
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('owner/project\n')
+        admin = make_server(self.db, port=0, data_root=root, token='test-key')
+        thread = threading.Thread(target=admin.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(admin.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(admin.shutdown)
+        self.server = admin
+        headers = {'X-Admin-Token': 'test-key', 'Content-Type': 'application/json'}
+        self.assertIn('<h1>Admin dashboard</h1>', self.request()[2])
+        self.assertIn('<h1>Findings</h1>', self.request(route='/findings.html')[2])
+        self.assertEqual(self.request(route='/api/inventory')[0], 401)
+        def inventory():
+            return json.loads(self.request(route='/api/inventory', headers=headers)[2])
+        self.assertEqual(inventory()['findings'][0]['summary'], 'Review this record.')
+        decision = json.dumps({'repo': 'owner/project', 'id': 'CC-01', 'decision': 'irrelevant'})
+        self.assertEqual(self.request('POST', '/api/review', body=decision)[0], 401)
+        self.assertEqual(self.request('POST', '/api/review', headers, decision)[0], 200)
+        self.assertEqual(inventory()['findings'][0]['review'], 'irrelevant')
+        self.assertEqual(self.request('POST', '/api/review', headers, decision.replace('irrelevant','open'))[0], 200)
+        self.assertEqual(inventory()['findings'][0]['review'], 'open')
+        self.assertEqual(self.request('POST', '/api/visibility', headers, '{"repo":"owner/project","public":false}')[0], 200)
+        self.assertEqual(inventory()['projects'][0]['visibility'], 'Private')
 
 
 if __name__ == '__main__':

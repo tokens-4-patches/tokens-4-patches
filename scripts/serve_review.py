@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""Serve review and submission counts from a read-only findings database."""
+"""Serve the private project dashboard, findings index and aggregate review counts."""
 
 import argparse
+import hmac
+import json
 import os
+import secrets
 import sqlite3
+import tempfile
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
+
+from review_records import inventory, set_decision
+from target_visibility import set_public
 
 
 ASSETS = Path(__file__).resolve().parents[1] / 'review'
@@ -66,9 +73,31 @@ def render_summary(counts):
                                  'with <code>--db</code> and the path to a findings database.</p>')
 
 
-def make_server(db_path=None, port=8766, review_host=None):
+def admin_token():
+    if os.environ.get('ADMIN_TOKEN'):
+        return os.environ['ADMIN_TOKEN']
+    directory = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'tokens-4-patches'
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path = directory / 'admin.token'
+    if not path.exists():
+        with tempfile.NamedTemporaryFile(dir=directory, mode='w') as tmp:
+            tmp.write(secrets.token_urlsafe(32) + '\n')
+            tmp.flush()
+            try:
+                os.link(tmp.name, path)
+            except FileExistsError:
+                pass
+    token = path.read_text().strip()
+    if not token:
+        raise ValueError('Empty admin token')
+    return token
+
+
+def make_server(db_path=None, port=8766, review_host=None, data_root=None, token=None):
     template = Template((ASSETS / 'index.html').read_text(encoding='utf-8'))
     stylesheet = (ASSETS / 'review.css').read_bytes()
+    admin_page = Template((ASSETS / 'admin.html').read_text())
+    admin_script = (ASSETS / 'admin.js').read_bytes()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -80,18 +109,70 @@ def make_server(db_path=None, port=8766, review_host=None):
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
             self.end_headers()
             if self.command != 'HEAD':
                 self.wfile.write(body)
 
-        def do_GET(self):
+        def valid_host(self):
             hosts = self.headers.get_all('Host', [])
             if len(hosts) != 1 or hosts[0] not in self.server.allowed_hosts:
                 self.respond(403, b'Local requests only.', 'text/plain')
-            elif self.path == '/review.css':
+                return False
+            return True
+
+        def authorized(self):
+            supplied = self.headers.get('X-Admin-Token', '')
+            if not token or not supplied or not hmac.compare_digest(supplied.encode(), token.encode()):
+                self.respond(401, b'Admin token required.', 'text/plain')
+                return False
+            return True
+
+        def do_POST(self):
+            if not self.valid_host():
+                return
+            if data_root is None:
+                return self.respond(501, b'This summary is read-only.', 'text/plain')
+            if self.path not in ('/api/review', '/api/visibility'):
+                return self.respond(404, b'Page not found.', 'text/plain')
+            if not self.authorized():
+                return
+            try:
+                length = int(self.headers.get('Content-Length', 0))
+                if not 0 < length <= 4096 or self.headers.get_content_type() != 'application/json':
+                    raise ValueError
+                body = json.loads(self.rfile.read(length))
+                if self.path == '/api/visibility':
+                    set_public(data_root / 'config/repos.txt', body['repo'], body['public'])
+                else:
+                    set_decision(data_root, db_path, body['repo'], body['id'], body['decision'])
+            except (KeyError, TypeError, ValueError):
+                return self.respond(409, b'Change rejected. Refresh the list and check the current state.', 'text/plain')
+            except (OSError, sqlite3.Error):
+                return self.respond(503, b'The decision could not be saved.', 'text/plain')
+            self.respond(200, b'{}', 'application/json')
+
+        def do_GET(self):
+            if not self.valid_host():
+                return
+            path = self.path.partition('?')[0]
+            if path == '/api/inventory' and data_root is not None:
+                if not self.authorized():
+                    return
+                try:
+                    payload = json.dumps(inventory(data_root, db_path)).encode()
+                except (OSError, ValueError, sqlite3.Error):
+                    return self.respond(503, b'Could not read the saved projects and findings.', 'text/plain')
+                self.respond(200, payload, 'application/json')
+            elif path in ('/', '/findings', '/findings.html') and data_root is not None:
+                heading = 'Admin dashboard' if path == '/' else 'Findings'
+                self.respond(200, admin_page.substitute(heading=heading).encode(), 'text/html; charset=utf-8')
+            elif path == '/admin.js':
+                self.respond(200, admin_script, 'text/javascript; charset=utf-8')
+            elif path == '/review.css':
                 self.respond(200, stylesheet, 'text/css; charset=utf-8')
-            elif self.path in ('/', '/findings.html'):
+            elif path in ('/', '/findings.html', '/summary'):
                 try:
                     summary = render_summary(read_counts(db_path))
                     status = 200
@@ -117,9 +198,14 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', type=Path, help='Findings database or consistent snapshot (optional)')
+    parser.add_argument('--data-root', type=Path, help='Enable the private dashboard for this project data root')
     parser.add_argument('--port', type=int, default=8766)
     args = parser.parse_args()
-    with make_server(args.db, args.port, os.environ.get('T4P_REVIEW_HOST')) as server:
+    root = args.data_root.resolve() if args.data_root else None
+    db = args.db.resolve() if args.db else None
+    if root and db is None:
+        db = root / 'state/findings.sqlite3'
+    with make_server(db, args.port, os.environ.get('T4P_REVIEW_HOST'), root, admin_token() if root else None) as server:
         print(f'Findings review: http://127.0.0.1:{server.server_port}/', flush=True)
         notify_listening(server)
         try:

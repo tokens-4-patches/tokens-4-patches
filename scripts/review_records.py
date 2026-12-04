@@ -1,0 +1,117 @@
+"""Index saved project findings and maintain reversible operator review decisions."""
+import json
+import re
+import sqlite3
+from collections import Counter
+from contextlib import closing
+from datetime import datetime, timezone
+
+from collect_status import read_json
+from repo_config import normalize, parse
+from target_visibility import load as load_visibility
+
+
+STATES = ('PENDING', 'CONFIRMED', 'EXPLOITED', 'REJECTED', 'DUPLICATE')
+FIELDS = ('title', 'severity', 'confidence', 'category', 'cwe', 'language', 'created_at', 'updated_at')
+
+
+def saved_findings(root):
+    rows = []
+    for meta in sorted((root / 'runs').glob('*/meta.json')):
+        work = meta.parent
+        if work.is_symlink() or meta.is_symlink() or work.name.startswith('.'):
+            continue
+        repo = read_json(meta).get('repo')
+        try:
+            repo = normalize(repo) if isinstance(repo, str) else None
+        except ValueError:
+            continue
+        if not repo:
+            continue
+        for file in sorted((work / 'itemdb/findings').glob('*/CC-*.md')):
+            match = re.fullmatch(r'(CC-\d+)-(.+)\.md', file.name)
+            if (not match or file.parent.name not in STATES or file.resolve() != file
+                    or not file.is_file()):
+                continue
+            with file.open('rb') as stream:
+                report = stream.read(256 * 1024).decode('utf-8', errors='replace')
+            header = report.splitlines()
+            fields = {}
+            for line in header[1:] if header[:1] == ['---'] else []:
+                if line == '---':
+                    break
+                name, _, value = line.partition(':')
+                if name in FIELDS and value.strip():
+                    fields[name] = value.strip().strip('"\'')
+            fields.setdefault('title', match[2].replace('-', ' '))
+            for heading, text in re.findall(r'^#{1,3} ([^\n]+)\n(.*?)(?=^#{1,3} |\Z)', report, re.M | re.S):
+                if heading.strip().lower() in ('summary', 'remediation idea'):
+                    fields[heading.strip().lower()] = text.strip()[:6000]
+            rows.append(dict(fields, repo=repo, id=match[1], state=file.parent.name.title()))
+    return rows
+
+
+def ledger(conn, table):
+    if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name=? AND type='table'", (table,)).fetchone():
+        return {}
+    entries = {}
+    for key, raw in conn.execute(f'SELECT finding_key, data FROM {table}'):
+        entry = json.loads(raw)
+        if not isinstance(entry, dict):
+            raise ValueError('Unreadable record')
+        entries[key] = entry
+    return entries
+
+
+def inventory(root, db):
+    rows = saved_findings(root)
+    reviews, submissions, remote, patches = {}, {}, {}, {}
+    if db.is_file():
+        with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as conn:
+            conn.execute('PRAGMA trusted_schema=OFF')
+            conn.execute('BEGIN')
+            reviews, submissions, remote, patches = (ledger(conn, table) for table in
+                                                     ('reviews', 'submissions', 'github_status', 'private_patches'))
+    for row in rows:
+        key = f"{row['repo']}#{row['id']}"
+        entry = submissions.get(key, {})
+        status = entry.get('status')
+        row['review'] = status if status in ('submitted', 'in_flight', 'uncertain') else (
+            'irrelevant' if key in reviews else 'open')
+        ghsa = entry.get('ghsa_id')
+        if isinstance(ghsa, str) and re.fullmatch(r'GHSA-[a-z0-9]{4}(?:-[a-z0-9]{4}){2}', ghsa):
+            row['advisory'] = ghsa
+            synced = remote.get(key, {})
+            if synced.get('ghsa_id') == ghsa:
+                row['github'] = synced.get('state')
+                patch = patches.get(f"{row['repo']}#{ghsa}", {})
+                if patch and patch.get('fork') == synced.get('private_fork'):
+                    row['patch'] = patch.get('step') or patch.get('status')
+                    url = patch.get('url')
+                    if isinstance(url, str) and re.fullmatch(r'https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9]\d*', url):
+                        row['pull'] = url
+    config = root / 'config/repos.txt'
+    pool = set(parse(config.read_text())) if config.exists() else set()
+    visibility = load_visibility(config)
+    counts = Counter(row['repo'] for row in rows)
+    projects = [dict(repo=repo, count=counts[repo], visibility=('Unlisted' if repo not in pool
+                else 'Public' if visibility.get(repo, True) else 'Private')) for repo in sorted(pool | counts.keys())]
+    return {'projects': projects, 'findings': rows}
+
+
+def set_decision(root, db, repo, fid, decision):
+    if decision not in ('open', 'irrelevant') or sum((r['repo'], r['id']) == (repo, fid) for r in saved_findings(root)) != 1:
+        raise ValueError('Unknown or ambiguous finding or decision')
+    key = f'{repo}#{fid}'
+    db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute('PRAGMA trusted_schema=OFF')
+        conn.execute('BEGIN IMMEDIATE')
+        if ledger(conn, 'submissions').get(key, {}).get('status') in ('submitted', 'in_flight', 'uncertain'):
+            raise ValueError('The submission state prevents this change')
+        conn.execute('CREATE TABLE IF NOT EXISTS reviews (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)')
+        if decision == 'open':
+            conn.execute('DELETE FROM reviews WHERE finding_key=?', (key,))
+        else:
+            data = json.dumps({'status': decision, 'at': datetime.now(timezone.utc).isoformat()})
+            conn.execute('INSERT INTO reviews VALUES (?, ?) ON CONFLICT(finding_key) DO UPDATE SET data=excluded.data', (key, data))

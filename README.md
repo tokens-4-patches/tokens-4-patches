@@ -29,14 +29,14 @@ Tailscale access is for the public status view only. In an interactive terminal,
 | View | Run manually | Address used by the service |
 | --- | --- | --- |
 | Public project status: project pool, active runs, and estimated spend | `t4p public-status --port 8767` | `http://127.0.0.1:8767/` |
-| Local findings review | `t4p review` | `http://127.0.0.1:8766/` |
+| Private admin dashboard and findings list | `t4p review` | `http://127.0.0.1:8766/` |
 | Private patch status and operator guide | `t4p dashboard --brand 'Security Desk'` | `http://127.0.0.1:8765/` |
 
 For a remote host, for example, run `ssh -N -L 8765:127.0.0.1:8765 user@host` and open `http://127.0.0.1:8765/`. The status and review commands can read an existing deployment's data in place by setting `T4P_DATA_ROOT` to its root directory. A new installation has no projects, findings, or saved jobs. The read-only views display recorded activity; this distribution does not include the legacy scan scheduler or automated exploit pipeline.
 
-The deployed public status page is included in `web/` and can be served without Node. To change the public view, edit `frontend/` and run `t4p deploy`. The findings review page summarizes review decisions and submissions from the SQLite database; it does not display private finding text.
+The deployed public status page is included in `web/` and can be served without Node. To change the public view, edit `frontend/` and run `t4p deploy`. The private dashboard manages project visibility. `/findings.html` indexes saved workspace findings and joins them to the review, submission, and patch records. Operators can search, expand a record, and mark an open finding irrelevant or restore it. `/summary` retains the aggregate counts.
 
-For an operator-configured, tailnet-only proxy to findings review, route a separate HTTPS port to `127.0.0.1:8766` and set `T4P_REVIEW_HOST` to the exact external `hostname:port` in the review service's environment. Both `/findings.html` and `/` serve the review summary. Keep this route separate from the public Funnel.
+To unlock the admin pages, use `ADMIN_TOKEN` if set in the review service environment. Otherwise the service creates a private token at `${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/admin.token`. For a tailnet-only proxy, route a separate HTTPS port to `127.0.0.1:8766` and set `T4P_REVIEW_HOST` to the exact external `hostname:port` in the review service's environment. Keep this route separate from the public Funnel.
 
 ## Configure credentials
 
