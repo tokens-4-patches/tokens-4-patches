@@ -179,7 +179,7 @@ class PublicStatusTest(unittest.TestCase):
         state.mkdir()
         (state / "loop.lock").touch()
         (state / "loop.json").write_text(json.dumps({"status": "waiting", "enabled": True, "next_run": 1800000000, "private": "secret"}))
-        self.assertEqual(public_status(self.runs, self.db, self.config)["cycle"], UNAVAILABLE)
+        self.assertEqual(public_status(self.runs, self.db, self.config)["cycle"], {"status": "offline", "next_run": None, "queue": None})
         with (state / "loop.lock").open("r") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             cycle = public_status(self.runs, self.db, self.config)["cycle"]
@@ -189,6 +189,8 @@ class PublicStatusTest(unittest.TestCase):
             self.assertEqual(public_status(self.runs, self.db, self.config)["cycle"], {"status": "running", "next_run": None, "queue": ["acme/new"]})
             (state / "loop.json").write_text(json.dumps({"status": "disabled", "enabled": False, "next_run": 1800000000}))
             self.assertEqual(public_status(self.runs, self.db, self.config)["cycle"], {"status": "disabled", "next_run": None, "queue": None})
+            (state / "loop.json").write_text('{malformed')
+            self.assertEqual(public_status(self.runs, self.db, self.config)["cycle"], UNAVAILABLE)
 
     def test_both_public_endpoints_only_return_allowlisted_data(self) -> None:
         server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, runs_dir=self.runs, spend_db=self.db, config=self.config))

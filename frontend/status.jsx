@@ -57,7 +57,7 @@ function ScanSchedule({ cycle, running, loading, loaded, stale }) {
   const scheduled = Number.isFinite(new Date(next).getTime());
   const inProgress = cycle?.status === "running";
   const message = loading ? "Loading schedule" : cycle?.status === "disabled" ? "Automatic scanning is off"
-    : inProgress ? "Cycle in progress" : "Schedule unavailable";
+    : cycle?.status === "offline" ? "Scheduler offline. No next run." : inProgress ? "Cycle in progress" : "Schedule unavailable";
 
   return <div className="scan-overview">
     <div className="scan-activity">

@@ -42,12 +42,12 @@ def public_cycle(state: Path, ordered_pool: list[str] | None) -> dict:
     try:
         with (state / "loop.lock").open("r") as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 pass
             else:
                 fcntl.flock(lock, fcntl.LOCK_UN)
-                return unavailable
+                return {"status": "offline", "next_run": None, "queue": None}
         info = read_json(state / "loop.json")
         if not isinstance(info, dict):
             return unavailable
@@ -104,15 +104,7 @@ def patch_activity(state: Path, jobs: Path, sources: dict, running: set) -> None
                 sources.setdefault(db.resolve(), {})[str(workspace.resolve())] = repo
 
 
-def public_status(runs_dir: Path, db: Path = DEFAULT_DB, config: Path = DEFAULT_CONFIG,
-                  state: Path | None = None, jobs: Path | None = None) -> dict:
-    """Build a strict public allowlist; do not expose private run metadata."""
-    try:
-        visibility = target_visibility.load(config)
-    except (OSError, ValueError, UnicodeError):
-        # Never expose names if a saved privacy choice cannot be read.
-        return {"running": [], "pool": None, "spend_usd": None, "total_spend_usd": None,
-                "cycle": {"status": "unavailable", "next_run": None, "queue": None}}
+def project_activity(runs_dir: Path, db: Path, state: Path, jobs: Path):
     running = set()
     workspaces = {}
     if runs_dir.is_dir():
@@ -129,15 +121,26 @@ def public_status(runs_dir: Path, db: Path = DEFAULT_DB, config: Path = DEFAULT_
             workspaces[str(work.resolve())] = repo
             if runner_lock_held(work) is True:
                 running.add(repo)
-    state = state if state is not None else runs_dir.parent / "state"
     sources = {db.resolve(): workspaces} if db.exists() or workspaces else {}
-    patch_activity(state, jobs if jobs is not None else state, sources, running)
-    spend = combined_spend(sources)
+    patch_activity(state, jobs, sources, running)
+    return running, combined_spend(sources)
+
+
+def public_status(runs_dir: Path, db: Path = DEFAULT_DB, config: Path = DEFAULT_CONFIG,
+                  state: Path | None = None, jobs: Path | None = None) -> dict:
+    """Build a strict public allowlist; do not expose private run metadata."""
     try:
         configured = parse(config.read_text(encoding="utf-8"))
-        ordered_pool = [repo for repo in configured if visibility.get(repo, True)]
     except (OSError, UnicodeError):
-        ordered_pool = None
+        configured = None
+    try:
+        visibility = target_visibility.load(config)
+    except (OSError, ValueError, UnicodeError):
+        return {"running": [], "pool": None, "spend_usd": None, "total_spend_usd": None,
+                "cycle": {"status": "unavailable", "next_run": None, "queue": None}}
+    ordered_pool = None if configured is None else [repo for repo in configured if visibility.get(repo, True)]
+    state = state if state is not None else runs_dir.parent / "state"
+    running, spend = project_activity(runs_dir, db, state, jobs if jobs is not None else state)
     public_repos = set(ordered_pool or [])
     return {
         "running": sorted(running & public_repos),
