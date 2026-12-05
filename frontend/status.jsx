@@ -17,37 +17,40 @@ function Working({ children }) {
 }
 
 function remainingText(remaining) {
+  if (remaining <= 0) return "0h 0m 0s";
   if (remaining >= 86400) return `${Math.floor(remaining / 86400)}d ${Math.floor((remaining % 86400) / 3600)}h`;
   if (remaining >= 3600) return `${Math.floor(remaining / 3600)}h ${Math.floor((remaining % 3600) / 60)}m`;
   if (remaining >= 60) return `${Math.floor(remaining / 60)}m ${remaining % 60}s`;
   return `${remaining}s`;
 }
 
-function NextScan({ timestamp }) {
+function NextScan({ timestamp, runningNow }) {
   const [now, setNow] = useState(Date.now);
+  const known = Number.isFinite(timestamp) && !runningNow;
   useEffect(() => {
     setNow(Date.now());
-    if (Date.now() >= timestamp) return;
+    if (!known || Date.now() >= timestamp) return;
     const timer = setInterval(() => {
       const current = Date.now();
       setNow(current);
       if (current >= timestamp) clearInterval(timer);
     }, 1000);
     return () => clearInterval(timer);
-  }, [timestamp]);
+  }, [timestamp, known]);
 
-  const remaining = Math.max(0, Math.ceil((timestamp - now) / 1000));
-  const next = new Date(timestamp);
-  const iso = next.toISOString();
-  return <BodyShort size="small" className="muted scan-note" role="timer" aria-label="Time until the next scan">
-    {remaining ? <>Next scan in <strong>{remainingText(remaining)}</strong></> : "Next scan is due now"}
-    {" · "}<time dateTime={iso} title={iso}>{next.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
+  const remaining = runningNow ? 0 : known ? Math.max(0, Math.ceil((timestamp - now) / 1000)) : 0;
+  const next = known ? new Date(timestamp) : null;
+  const iso = next?.toISOString();
+  return <BodyShort size="small" className="muted scan-note" role="timer" aria-label="Time until the next scan"
+    title={runningNow ? "A new scan starts after the current run finishes" : undefined}>
+    Next scan in <strong>{remainingText(remaining)}</strong>
+    {next && remaining > 0 && <>{" · "}<time dateTime={iso} title={iso}>{next.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time></>}
   </BodyShort>;
 }
 
 function ScanSchedule({ cycle, running, loading, loaded, stale }) {
   const status = cycle?.status;
-  const next = status === "waiting" && Number.isFinite(cycle.next_run) ? cycle.next_run * 1000 : NaN;
+  const next = Number.isFinite(cycle?.next_run) ? cycle.next_run * 1000 : NaN;
   const scheduled = Number.isFinite(new Date(next).getTime());
   const queued = Array.isArray(cycle?.queue)
     ? cycle.queue.filter(repo => typeof repo === "string" && !running.includes(repo))
@@ -75,7 +78,7 @@ function ScanSchedule({ cycle, running, loading, loaded, stale }) {
         <ol className="scan-list scan-upcoming" aria-label="Projects coming up">{upcoming.map(repo => <li key={repo}>{repo}</li>)}</ol>
         {more > 0 && <BodyShort size="small" className="muted">and {more} more</BodyShort>}
       </> : <BodyShort className="muted">{loading ? <Working>Checking the queue</Working> : loaded ? message : "The queue is unavailable."}</BodyShort>}
-      {scheduled && <NextScan timestamp={next} />}
+      {(scheduled || status === "running") && <NextScan timestamp={next} runningNow={status === "running"} />}
       {status === "running" && upcoming.length > 0 && <BodyShort size="small" className="muted scan-note">These start as running projects finish.</BodyShort>}
     </section>
   </div>;

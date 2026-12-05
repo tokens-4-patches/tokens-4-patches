@@ -186,7 +186,8 @@ class PublicStatusTest(unittest.TestCase):
             self.assertEqual(cycle, {"status": "waiting", "next_run": 1800000000, "queue": ["acme/active", "acme/new", "acme/new"]})
             (state / "loop.json").write_text(json.dumps({"status": "running", "enabled": True, "next_run": 1800000000}))
             (state / "cycle-queue.json").write_text(json.dumps(["acme/new", "private/repo", {"secret": "do not expose"}]))
-            self.assertEqual(public_status(self.runs, self.db, self.config)["cycle"], {"status": "running", "next_run": None, "queue": ["acme/new"]})
+            self.assertEqual(public_status(self.runs, self.db, self.config)["cycle"],
+                             {"status": "running", "next_run": None, "queue": ["acme/new"]})
             (state / "loop.json").write_text(json.dumps({"status": "disabled", "enabled": False, "next_run": 1800000000}))
             self.assertEqual(public_status(self.runs, self.db, self.config)["cycle"], {"status": "disabled", "next_run": None, "queue": None})
             (state / "loop.json").write_text('{malformed')
