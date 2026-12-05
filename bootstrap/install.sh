@@ -6,6 +6,7 @@ force_runtime=0
 with_service=1
 build=1
 tailnet=auto
+follow_logs=0
 for arg in "$@"; do
   case $arg in
     --with-runtime) force_runtime=1 ;;
@@ -13,8 +14,9 @@ for arg in "$@"; do
     --prebuilt) build=0 ;;
     --no-tailscale) tailnet=off ;;
     --tailnet-required) tailnet=required ;;
+    --follow-logs) follow_logs=1 ;;
     -h|--help)
-      printf 'Usage: t4p deploy [--prebuilt] [--with-runtime] [--no-service] [--no-tailscale | --tailnet-required]\n'
+      printf 'Usage: t4p deploy [--prebuilt] [--with-runtime] [--no-service | --follow-logs] [--no-tailscale | --tailnet-required]\n'
       exit 0
       ;;
     *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
@@ -35,6 +37,13 @@ fi
 if (( ! with_service )) && [[ $tailnet == required ]]; then
   printf '%s\n' '--tailnet-required needs running services; remove --no-service.' >&2
   exit 2
+fi
+if (( ! with_service && follow_logs )); then
+  printf '%s\n' '--follow-logs needs running services; remove --no-service.' >&2
+  exit 2
+fi
+if (( follow_logs )); then
+  command -v journalctl >/dev/null || { printf 'journalctl is required for --follow-logs.\n' >&2; exit 1; }
 fi
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
   printf 'Python 3.11 or later is required.\n' >&2
@@ -164,6 +173,12 @@ fi
 
 if (( with_service )); then
   printf 'Installing and restarting user services.\n'
+  if (( follow_logs )); then
+    journal_args=(--user --no-pager --output=short-iso-precise --since="@$(date +%s)" --lines=all)
+    for unit in "${units[@]}"; do
+      journal_args+=(--unit="$unit")
+    done
+  fi
   mkdir -p -- "$unit_dir"
   for unit in "${units[@]}"; do
     install -m 644 -- "$root/systemd/$unit" "$unit_dir/$unit"
@@ -227,3 +242,8 @@ else
 fi
 ln -sfnT -- "$root" "$source_link"
 printf 'Deployment complete. Launcher: %s/t4p\n' "$bin_dir"
+if (( follow_logs )); then
+  printf 'Following t4p service logs. Press Ctrl+C to stop following.\n'
+  exec 9>&-
+  exec journalctl "${journal_args[@]}" --follow
+fi

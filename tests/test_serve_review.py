@@ -138,8 +138,15 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(inventory()['projects'][0]['visibility'], 'Private')
         secret = 'fixture-dashboard-token'
         body = json.dumps({'token': secret})
-        self.assertEqual(self.request('POST', '/api/github-token', body=body)[0], 401)
-        self.assertEqual(self.request('POST', '/api/github-token', headers, body)[0], 200)
+        with self.assertLogs('serve_review', level='INFO') as log:
+            self.assertEqual(self.request('POST', '/api/github-token', body=body)[0], 401)
+            status, response_headers, _ = self.request('POST', '/api/github-token', headers, body)
+            self.assertEqual(status, 200)
+            self.assertEqual(self.request('GET', '/api/inventory?fixture-query-secret')[0], 401)
+        self.assertIn(f"id={response_headers['X-Request-ID']} method=POST route=/api/github-token status=200", log.output[1])
+        self.assertIn('method=GET route=/api/inventory status=401', log.output[2])
+        for private in (secret, headers['X-Admin-Token'], 'fixture-query-secret'):
+            self.assertNotIn(private, '\n'.join(log.output))
         self.assertEqual(github_credential.worker_token(), secret)
         self.assertEqual(github_credential.path().stat().st_mode & 0o777, 0o600)
         self.assertTrue(inventory()['github_token_saved'])

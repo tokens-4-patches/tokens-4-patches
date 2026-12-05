@@ -4,6 +4,7 @@
 import argparse
 import hmac
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -12,6 +13,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
+from time import monotonic
 import github_credential
 import model_catalog
 import model_config
@@ -28,6 +30,13 @@ import target_purge
 
 ASSETS = Path(__file__).resolve().parents[1] / 'review'
 DOCKER_SOCKET = '/var/run/docker.sock'
+LOG = logging.getLogger(__name__)
+SUBMISSION_ROUTES = frozenset({'/api/submission/preview', '/api/submission/send', '/api/submission/reconcile'})
+WRITE_ROUTES = SUBMISSION_ROUTES | {
+    '/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model',
+    '/api/scan-model', '/api/report-stages', '/api/run',
+}
+API_ROUTES = WRITE_ROUTES | {'/api/inventory', '/api/models'}
 SECTIONS = {
     'reviews': ('Review decisions', {'irrelevant': 'Irrelevant'}),
     'submissions': ('Submissions', {
@@ -111,11 +120,26 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
     admin_css = (ASSETS / 'desk.css').read_bytes()
 
     class Handler(BaseHTTPRequestHandler):
+        def parse_request(self):
+            self.started_at = monotonic()
+            self.request_id = secrets.token_hex(8)
+            return super().parse_request()
+
         def log_message(self, *args):
             pass
 
+        def log_request(self, code, size='-'):
+            path = getattr(self, 'path', '').partition('?')[0]
+            method = self.command
+            if method == 'POST' or (path in API_ROUTES and code >= 400):
+                level = logging.ERROR if code >= 500 else logging.WARNING if code >= 400 else logging.INFO
+                LOG.log(level, 'admin.request id=%s method=%s route=%s status=%s duration_ms=%.1f',
+                        self.request_id, method if method in ('GET', 'HEAD', 'POST') else 'other',
+                        path if path in API_ROUTES else 'unknown', code, (monotonic() - self.started_at) * 1000)
+
         def respond(self, status, body, media_type):
             self.send_response(status)
+            self.send_header('X-Request-ID', self.request_id)
             self.send_header('Content-Type', media_type)
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
@@ -145,8 +169,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 return
             if data_root is None:
                 return self.respond(501, b'This summary is read-only.', 'text/plain')
-            submissions = {'/api/submission/preview', '/api/submission/send', '/api/submission/reconcile'}
-            if self.path not in submissions and self.path not in ('/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model', '/api/scan-model', '/api/report-stages', '/api/run'):
+            if self.path not in WRITE_ROUTES:
                 return self.respond(404, b'Page not found.', 'text/plain')
             if not self.authorized():
                 return
@@ -157,7 +180,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     raise ValueError
                 body = json.loads(self.rfile.read(length))
                 config = data_root / 'config/repos.txt'
-                if self.path in submissions:
+                if self.path in SUBMISSION_ROUTES:
                     try:
                         result = review_submission.handle(data_root, db_path, self.path.rsplit('/', 1)[1], body)
                     except review_submission.ReviewError as exc:
@@ -271,6 +294,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
 def main():
     from service_ready import notify_listening
 
+    logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', type=Path, help='Findings database or consistent snapshot (optional)')
     parser.add_argument('--data-root', type=Path, help='Enable the private dashboard for this project data root')

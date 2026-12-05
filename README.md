@@ -22,7 +22,10 @@ Tailscale access is for the public status view only. In an interactive terminal,
 | `--no-tailscale` | Leave network configuration alone. |
 | `--prebuilt` | Use the checked-in public dashboard bundle without rebuilding. |
 | `--no-service` | Install the files without starting services or configuring Tailscale. |
+| `--follow-logs` | Show this deployment's systemd user-service logs and keep following them after deploy. Press Ctrl+C to stop following. |
 | `--with-runtime` | Force a fresh verified installation of the pinned OpenCode runtime. |
+
+Use `t4p deploy --follow-logs` on the server, then try the dashboard action in a browser. Look for `admin.request` entries with the API route, HTTP status, duration and request ID. The ID also appears in the browser's Network panel as the `X-Request-ID` response header. Request bodies, credentials and query strings are excluded. If deployment fails while configuring or checking the services, it prints the available journal entries and exits.
 
 ## Dashboards
 
