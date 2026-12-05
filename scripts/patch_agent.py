@@ -18,7 +18,9 @@ AGENT = "private-patch"
 MAX_FILE = 48 * 1024
 MAX_SNAPSHOT = 24 * 1024 * 1024
 MAX_ARTIFACT = 128 * 1024
-MAX_REPLY = 1000
+MAX_REPLY = 4000
+MAX_TITLE = 120
+MAX_PR_BODY = 6000
 SOURCE_SUFFIXES = set(".astro .c .cc .cjs .cpp .cs .cts .go .h .hpp .java .js .json .jsx .kt .mjs .mts .php .py .rb .rs .svelte .swift .toml .ts .tsx .vue .yaml .yml".split())
 CONTEXT_FILES = {"Makefile", "Dockerfile"}
 OUTPUT_DIRS = {"dist", "node_modules", "vendor"}
@@ -197,12 +199,48 @@ def valid_reply(value):
     return value
 
 
+def valid_title(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if (not value or len(value) > MAX_TITLE or "\0" in value or "\n" in value or "\r" in value
+            or "<!-- t4p-" in value or any(ord(char) < 32 for char in value)):
+        return None
+    return value
+
+
+def valid_pr_body(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if (not value or len(value) > MAX_PR_BODY or "\0" in value
+            or "<!-- t4p-" in value or any(ord(char) < 32 and char not in "\n\t" for char in value)):
+        return None
+    return value
+
+
 def saved_reply(job_dir):
     try:
         data = json.loads((job_dir / "workspace/proposal.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeError):
         return None
     return valid_reply(data.get("reply")) if isinstance(data, dict) else None
+
+
+def saved_meta(job_dir):
+    try:
+        data = json.loads((job_dir / "workspace/proposal.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    meta = {}
+    title, body = valid_title(data.get("title")), valid_pr_body(data.get("body"))
+    if title is not None:
+        meta["title"] = title
+    if body is not None:
+        meta["body"] = body
+    return meta
 
 
 def read_artifact(workspace, events):
@@ -217,16 +255,25 @@ def read_artifact(workspace, events):
         result = json.loads(data)
         if isinstance(result, dict) and set(result) == {"needs_review"} and result["needs_review"] is True:
             raise NeedsReview("The patch agent could not establish a fix from the tracked source.")
-        if not isinstance(result, dict) or set(result) not in ({"edits"}, {"edits", "reply"}):
+        if (not isinstance(result, dict) or not set(result)
+                or set(result) - {"edits", "reply", "title", "body"}):
             raise ValueError
         reply = result.get("reply")
         if "reply" in result:
             reply = valid_reply(reply)
             if reply is None:
                 raise ValueError
-        edits = result["edits"]
-        if not isinstance(edits, list) or not 1 <= len(edits) <= 12:
+        if "title" in result and valid_title(result.get("title")) is None:
             raise ValueError
+        if "body" in result and valid_pr_body(result.get("body")) is None:
+            raise ValueError
+        edits = result.get("edits", [])
+        if not isinstance(edits, list) or len(edits) > 12:
+            raise ValueError
+        if not edits:
+            if reply is None:
+                raise ValueError
+            return {}, reply
         originals = {}
         changed = {}
         inspected = set()
@@ -283,6 +330,13 @@ def read_proposal(workspace, events):
     return read_artifact(workspace, events)[0]
 
 
+def read_revision(workspace, events):
+    changed, reply = read_artifact(workspace, events)
+    if reply is None:
+        raise ValueError("The revision must include a reply for the maintainer.")
+    return changed
+
+
 def propose(state, token, key, model, repo, ghsa, fork, revision, notes, context):
     brief = json.dumps({"repo": repo, "advisory": ghsa, "revision": revision,
                         "remediation_notes": notes, "codecome_notes": context}, sort_keys=True)
@@ -313,7 +367,10 @@ def propose_locked(job_dir, state, token, key, model, fork, revision, brief, loc
         run(job_dir, workspace, binary, key, model,
             "Read brief.json, investigate the pinned source, and write proposal.json.", lock_fd=lock_fd)
     try:
-        return read_proposal(workspace, job_dir / "events.jsonl")
+        edits = read_proposal(workspace, job_dir / "events.jsonl")
+        if not edits:
+            raise ValueError("A new proposal must include at least one edit.")
+        return edits, saved_meta(job_dir)
     except ValueError as exc:
         if binary is None:
             raise AgentUnavailable("The OpenCode 1.x runtime is not installed.") from None
@@ -321,7 +378,10 @@ def propose_locked(job_dir, state, token, key, model, fork, revision, brief, loc
         run(job_dir, workspace, binary, key, model,
             f"{exc} Review the tracked files and write a valid proposal.json.", lock_fd=lock_fd)
         try:
-            return read_proposal(workspace, job_dir / "events.jsonl")
+            edits = read_proposal(workspace, job_dir / "events.jsonl")
+            if not edits:
+                raise ValueError
+            return edits, saved_meta(job_dir)
         except ValueError:
             raise NeedsReview("The OpenCode proposal failed validation after repair.") from None
 

@@ -210,7 +210,7 @@ def snapshot(token: str | None = None, state: Path | None = None, *,
 
 
 def api_json(token: str, path: str, payload=None, *, state: Path | None = None,
-             timeout: float = 20):
+             timeout: float = 20, method: str | None = None):
     """Call the REST API and record the rate-limit headers on success or error."""
     data = None
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
@@ -219,7 +219,7 @@ def api_json(token: str, path: str, payload=None, *, state: Path | None = None,
         headers["Content-Type"] = "application/json"
         data = json.dumps(payload).encode()
     request = urllib.request.Request(f"{API}{path}", data=data, headers=headers,
-                                     method="POST" if data is not None else "GET")
+                                     method=method or ("POST" if data is not None else "GET"))
     resource = _resource_for(path)
     try:
         with urllib.request.build_opener(NoRedirect).open(request, timeout=timeout) as response:
@@ -232,5 +232,6 @@ def api_json(token: str, path: str, payload=None, *, state: Path | None = None,
     return json.loads(body)
 
 
-def repo_json(token: str, repo: str, endpoint: str, payload=None, *, state: Path | None = None):
-    return api_json(token, f"/repos/{repo}{endpoint}", payload, state=state)
+def repo_json(token: str, repo: str, endpoint: str, payload=None, *, state: Path | None = None,
+              method: str | None = None):
+    return api_json(token, f"/repos/{repo}{endpoint}", payload, state=state, method=method)

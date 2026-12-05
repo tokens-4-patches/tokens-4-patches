@@ -44,6 +44,8 @@ class PatchFeedbackTest(unittest.TestCase):
     def execute(self, comments, **options):
         publish = options.get("publish") or (lambda *_args: {
             "status": "pull_request_opened", "url": self.job.get("url")})
+        revise_result = options.get("revise_result", {"main.py": "enabled = False\n"})
+        reply = options.get("reply", "I updated the patch.")
         with (patch.object(patch_feedback.github_credential, "worker_token", return_value="token"),
               patch.object(patch_feedback.github_rate, "snapshot", return_value={"resources": {}}),
               patch.object(patch_feedback, "me_login", return_value="tokens-4-patches"),
@@ -51,9 +53,10 @@ class PatchFeedbackTest(unittest.TestCase):
               patch.object(patch_feedback.model_config, "patch_model", return_value="openrouter/author/model"),
               patch.object(patch_feedback.providers, "key", return_value="key"),
               patch.object(patch_feedback.patch_agent, "revise",
-                           return_value={"main.py": "enabled = False\n"}) as revise,
+                           return_value=revise_result) as revise,
               patch.object(patch_feedback.patch_agent, "saved_proposal",
-                           return_value={"main.py": "enabled = False\n"}),
+                           return_value=revise_result),
+              patch.object(patch_feedback.patch_agent, "saved_reply", return_value=reply),
               patch.object(patch_feedback, "api", return_value={}),
               patch.object(patch_feedback.remediate, "publish_revision", side_effect=publish) as publish_fn):
             result = patch_feedback.run_once(self.state, dry_run=options.get("dry_run", False))
@@ -172,6 +175,22 @@ class PatchFeedbackTest(unittest.TestCase):
         self.assertEqual(publish.call_count, 1)
         self.assertEqual(ack.call_args.args[2], "pr")
         self.assertEqual(deliver.call_args.args[6], "pr")
+
+    def test_an_explanation_only_revision_does_not_publish_a_commit(self):
+        self.job.update(status="pull_request_opened",
+                        url="https://github.com/owner/project-ghsa-2345-6789-cfgh/pull/1",
+                        commit="d" * 40)
+        self.save_job()
+        comments = [self.comment(10, "Just explain why this approach is safe.")]
+        result, revise, publish = self.execute(
+            comments, revise_result={}, reply="Here is the explanation you asked for.")
+        self.assertEqual(result[0]["status"], "revised")
+        self.assertEqual(revise.call_count, 1)
+        publish.assert_not_called()
+        job = json.loads((self.directory / "job.json").read_text())
+        self.assertEqual(job["status"], "pull_request_opened")
+        self.assertEqual(job["step"], "Answered maintainer feedback")
+        self.assertEqual(job["files"], [])
 
     def test_a_pending_publish_retries_without_new_comments(self):
         self.job.update(status="pull_request_opened", pending_publish=True,

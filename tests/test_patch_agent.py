@@ -99,6 +99,24 @@ class PatchAgentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             patch_agent.read_artifact(self.workspace, self.events)
 
+    def test_a_revision_can_answer_without_changing_code(self):
+        artifact = self.workspace / "proposal.json"
+        artifact.write_text(json.dumps({"reply": "The current patch already handles this."}))
+        self.assertEqual(patch_agent.read_artifact(self.workspace, self.events),
+                         ({}, "The current patch already handles this."))
+        artifact.write_text(json.dumps({"edits": [], "reply": "No code change needed."}))
+        self.assertEqual(patch_agent.read_artifact(self.workspace, self.events),
+                         ({}, "No code change needed."))
+        artifact.write_text(json.dumps({"edits": [], "reply": "No code change needed.",
+                                        "title": "Harden login responses",
+                                        "body": "Both failure paths now return the same response."}))
+        self.assertEqual(patch_agent.saved_meta(self.job),
+                         {"title": "Harden login responses",
+                          "body": "Both failure paths now return the same response."})
+        artifact.write_text(json.dumps({"edits": []}))
+        with self.assertRaises(ValueError):
+            patch_agent.read_artifact(self.workspace, self.events)
+
     def test_context_files_such_as_dockerfile_can_be_patched(self):
         source = self.workspace / "source"
         source.mkdir()

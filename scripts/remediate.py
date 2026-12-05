@@ -33,8 +33,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def github(token, repo, endpoint, payload=None):
-    return github_rate.repo_json(token, repo, endpoint, payload)
+def github(token, repo, endpoint, payload=None, method=None):
+    return github_rate.repo_json(token, repo, endpoint, payload, method=method)
 
 
 def repository(value):
@@ -77,7 +77,7 @@ def pull_url(fork, pull):
     return f"https://github.com/{fork}/pull/{number}"
 
 
-def create_commit(objects, parent, edits):
+def create_commit(objects, parent, edits, message=TITLE):
     patch_agent.git(objects, "read-tree", parent)
     index = bytearray()
     for path, content in edits.items():
@@ -87,7 +87,7 @@ def create_commit(objects, parent, edits):
     tree = patch_agent.git(objects, "write-tree").decode().strip()
     commit = patch_agent.git(objects, "-c", "user.name=tokens-4-patches",
                              "-c", "user.email=tokens-4-patches@users.noreply.github.com",
-                             "commit-tree", tree, "-p", parent, "-m", TITLE).decode().strip()
+                             "commit-tree", tree, "-p", parent, "-m", message).decode().strip()
     return object_id(commit)
 
 
@@ -124,6 +124,8 @@ def run(directory, job, save, token, key, model, repo, ghsa, publish):
         job.clear()
         job.update(new_identity)
     objects = directory / f"git-{fork['id']}-{parent}"
+    title = job.get("pr_title") or TITLE
+    body = job.get("pr_body") or f"Defensive patch for {ghsa}. Source applicability was checked. Project tests were not run."
     if not publish or not job.get("commit"):
         if not key:
             raise patch_agent.NeedsReview(f"Set {model_provider(model).secret_env} to generate the patch proposal.")
@@ -133,12 +135,16 @@ def run(directory, job, save, token, key, model, repo, ghsa, publish):
         if not notes:
             raise patch_agent.NeedsReview("The advisory has no remediation sections to investigate.")
         save("preparing", "Investigating the tracked source")
-        edits = patch_agent.propose(directory, token, key, model, repo, ghsa, fork, parent, notes, {})
+        proposed = patch_agent.propose(directory, token, key, model, repo, ghsa, fork, parent, notes, {})
+        edits, meta = proposed if isinstance(proposed, tuple) else (proposed, {})
+        title = meta.get("title") or TITLE
+        body = meta.get("body") or f"Defensive patch for {ghsa}. Source applicability was checked. Project tests were not run."
+        job["pr_title"], job["pr_body"] = title, body
         if not publish:
             return {"status": "proposal_ready", "files": sorted(edits)}
         save("preparing", "Preparing the Git commit")
         patch_agent.fetch_revision(objects, token, name, parent)
-        job["commit"] = create_commit(objects, parent, edits)
+        job["commit"] = create_commit(objects, parent, edits, title)
         save("preparing", "Commit saved; ready to publish")
 
     if (advisory(token, repo, ghsa)[1] != fork or github(token, name, "").get("default_branch") != base
@@ -156,12 +162,12 @@ def run(directory, job, save, token, key, model, repo, ghsa, publish):
     if github(token, name, open_pulls):
         raise patch_agent.NeedsReview("There is already an open pull request targeting the private fork's default branch.")
     save("publishing", "Opening the private draft PR")
-    pull = github(token, name, "/pulls", {"head": branch, "base": base, "draft": True, "title": TITLE,
-                  "body": f"Defensive patch for {ghsa}. Source applicability was checked. Project tests were not run."})
+    pull = github(token, name, "/pulls", {"head": branch, "base": base, "draft": True,
+                  "title": title, "body": body})
     return {"status": "pull_request_opened", "url": pull_url(name, pull)}
 
 
-def publish_revision(directory, job, save, token, repo, ghsa, edits):
+def publish_revision(directory, job, save, token, repo, ghsa, edits, meta=None):
     """Replace an existing draft PR branch with a validated revised proposal."""
     _, fork = advisory(token, repo, ghsa)
     name = fork["name"]
@@ -186,12 +192,24 @@ def publish_revision(directory, job, save, token, repo, ghsa, edits):
     objects = directory / f"git-{fork['id']}-{parent}"
     patch_agent.fetch_revision(objects, token, name, parent)
     save("publishing", "Updating the private draft PR")
-    commit = create_commit(objects, parent, edits)
+    title = (meta or {}).get("title") or job.get("pr_title") or TITLE
+    commit = create_commit(objects, parent, edits, title)
     ref = f"refs/heads/{branch}"
     patch_agent.git(objects, "push", f"--force-with-lease={ref}:{current}",
                     f"https://github.com/{name}.git", f"{commit}:{ref}", token=token)
     if branch_sha(token, name, branch) != commit:
         raise patch_agent.NeedsReview("The revised private patch branch could not be verified.")
+    number = existing_pull[0].get("number") if isinstance(existing_pull[0], dict) else None
+    if isinstance(number, int) and number > 0 and isinstance(meta, dict):
+        payload = {}
+        if isinstance(meta.get("title"), str):
+            payload["title"] = meta["title"]
+            job["pr_title"] = meta["title"]
+        if isinstance(meta.get("body"), str):
+            payload["body"] = meta["body"]
+            job["pr_body"] = meta["body"]
+        if payload:
+            github(token, name, f"/pulls/{number}", payload, method="PATCH")
     job["commit"] = commit
     job.pop("pending_publish", None)
     save("pull_request_opened", "Updated from maintainer feedback",

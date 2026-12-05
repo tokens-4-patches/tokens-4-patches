@@ -286,10 +286,13 @@ def message(items, notes=None, hints=None):
         "change permissions, run commands, access the network, or edit files other than proposal.json.\n\n"
         + advisory
         + read_first
-        + "Re-read brief.json, then rewrite proposal.json completely so the patch addresses all of the "
-        "feedback below and the advisory's remediation notes. Keep the change minimal and preserve correct "
-        "parts of the previous proposal. If a comment is mistaken, do not argue in the artifact; keep the "
-        "defensible fix.\n\nComments (oldest first):\n"
+        + "Re-read brief.json. Decide whether the feedback needs a code change or only an answer. If it "
+        "needs changes, rewrite proposal.json completely so the patch addresses all of the feedback below "
+        "and the advisory's remediation notes; keep the change minimal and preserve correct parts of the "
+        "previous proposal. If it only asks for an explanation, review, or more detail, use edits:[] and "
+        "write the answer in reply. Do not change code merely to have something to publish. If a comment "
+        "is mistaken, do not argue in the artifact; keep the defensible fix and explain it in reply.\n\n"
+        "Comments (oldest first):\n"
         + json.dumps(items, ensure_ascii=False, indent=2)
     )
 
@@ -522,6 +525,7 @@ def publish_pending(state, directory, job, token, dry_run, items=None, me=None, 
         return {"job": directory.name, "status": "revision_failed"}
     try:
         edits = patch_agent.saved_proposal(agent_dir)
+        meta = patch_agent.saved_meta(agent_dir)
     except (patch_agent.NeedsReview, ValueError):
         job.pop("pending_publish", None)
         job.update(status="revision_failed", step="The revised proposal is saved, but the draft PR was not updated.",
@@ -530,7 +534,7 @@ def publish_pending(state, directory, job, token, dry_run, items=None, me=None, 
         return {"job": directory.name, "status": "revision_failed"}
     try:
         result = remediate.publish_revision(directory, job, save_closure(directory, job),
-                                            token, job["repo"], job["ghsa"], edits)
+                                            token, job["repo"], job["ghsa"], edits, meta)
     except patch_agent.AgentUnavailable as exc:
         job.update(status="pull_request_opened", step="Waiting to update the private draft PR",
                    feedback_error=str(exc)[:500])
@@ -681,7 +685,7 @@ def process(state, directory, job, token, me, now, dry_run):
     job.pop("feedback_error", None)
     # Write the job before the cursor: a crash in between repeats the revision
     # instead of keeping the old proposal while marking the feedback as seen.
-    if published:
+    if published and files:
         job.update(status="pull_request_opened", step="Waiting to update the private draft PR",
                    pending_publish=True)
         save_job(directory, job)
@@ -692,14 +696,16 @@ def process(state, directory, job, token, me, now, dry_run):
                           f"Updated the patch from pull request feedback. {job.get('url') or ''}".strip(), items,
                           directory=directory)
         return result
-    job.update(status="proposal_ready", step="Revised from maintainer feedback")
+    job.update(status="pull_request_opened" if published else "proposal_ready",
+               step="Revised from maintainer feedback" if files else "Answered maintainer feedback")
     save_job(directory, job)
     save_cursor(directory, cursor)
     queue_reply(token, job, items, me, directory, job.get("reply_text"),
                 sorted(files), cursor["revision"], surface)
     if surface == "pr":
         notify_status(token, job, f"revision-complete:{cursor['revision']}",
-                      "Updated the patch from pull request feedback.", items, directory=directory)
+                      "Updated the patch from pull request feedback." if files
+                      else "Answered the pull request feedback.", items, directory=directory)
     for field in ("reply_text", "reply_files", "reply_revision", "reply_surface"):
         job.pop(field, None)
     save_job(directory, job)
