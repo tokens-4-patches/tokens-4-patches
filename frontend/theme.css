@@ -41,8 +41,6 @@ body { margin: 0; }
 .record-fields dt { font-weight: 600; }
 .record-fields dd { margin: 0; }
 .report-text { max-width: 76ch; white-space: pre-wrap; overflow-wrap: anywhere; }
-.project-dialog { width: min(38rem, 90vw); border: 1px solid currentColor; padding: clamp(1rem, 4vw, 2.5rem); }
-.run-dialog { width: min(44rem, 92vw); }
 .run-timeline { display: grid; gap: var(--ax-space-8); margin: 0; padding-inline-start: 1.25rem; }
 .run-timeline li { padding-inline-start: var(--ax-space-4); }
 .run-timeline li > span { display: block; }
@@ -52,10 +50,27 @@ body { margin: 0; }
 .main-content { width: 100%; max-width: var(--content-width); margin-inline: auto; padding: var(--ax-space-48) var(--page-gutter) var(--ax-space-64); }
 .page-intro { display: flex; justify-content: space-between; align-items: center; gap: var(--ax-space-24); flex-wrap: wrap; margin-bottom: var(--ax-space-40); }
 .intro-text { color: var(--ax-text-neutral-subtle); max-width: 70ch; margin-top: var(--ax-space-8); }
-.spend-total { margin: 0; }
-.spend-total dt { color: var(--ax-text-neutral-subtle); }
-.spend-total dd { margin: 0; color: #203d65; font-size: clamp(1.75rem, 4vw, 2.75rem); font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.spend-total { display: grid; justify-items: start; gap: .15rem; margin: 0; padding: 0; border: 0; background: none; color: inherit; text-align: left; font: inherit; }
+.spend-total-button { cursor: pointer; border-radius: var(--ax-radius-8); }
+.spend-total-button:hover .spend-amount { text-decoration: underline; text-underline-offset: .12em; }
+.spend-total-button:focus-visible { outline: 3px solid var(--ax-border-focus); outline-offset: 4px; }
+.spend-label { color: var(--ax-text-neutral-subtle); }
+.spend-amount { color: #203d65; font-size: clamp(1.75rem, 4vw, 2.75rem); font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .spend-total .spend-note { font: inherit; font-size: .875rem; margin-top: .35rem; color: var(--ax-text-neutral-subtle); }
+.usage-dialog .aksel-dialog__body { min-height: 0; }
+.usage-dialog-body { display: flex; flex-direction: column; gap: var(--ax-space-16); }
+.usage-toolbar { display: flex; align-items: end; justify-content: space-between; gap: var(--ax-space-16); flex-wrap: wrap; }
+.usage-summary { display: flex; gap: var(--ax-space-32); margin: 0; }
+.usage-summary dt { color: var(--ax-text-neutral-subtle); font-size: .875rem; }
+.usage-summary dd { margin: 0; color: #203d65; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.usage-toggle { display: flex; gap: var(--ax-space-8); }
+.usage-chart { flex: 1; min-height: 360px; height: min(62vh, 640px); }
+.usage-tooltip { display: grid; gap: var(--ax-space-8); max-width: 30rem; padding: var(--ax-space-12); border: 1px solid var(--ax-border-default); border-radius: var(--ax-radius-8); background: var(--ax-bg-default); box-shadow: var(--ax-shadow-dialog); }
+.usage-tooltip ul { display: grid; gap: var(--ax-space-8); margin: 0; padding: 0; list-style: none; }
+.usage-tooltip li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; gap: 0 var(--ax-space-8); }
+.usage-tooltip li small { grid-column: 2 / -1; color: var(--ax-text-neutral-subtle); }
+.usage-tooltip-model { overflow-wrap: anywhere; }
+.usage-dot { width: .625rem; height: .625rem; border-radius: 50%; align-self: center; }
 
 .panel { min-width: 0; margin-bottom: var(--ax-space-48); }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--ax-space-16); flex-wrap: wrap; margin-bottom: var(--ax-space-16); }
@@ -85,7 +100,6 @@ body { margin: 0; }
 .toolbar .search { flex: 1 1 12rem; max-width: 22rem; }
 .table-preferences { margin-inline-start: auto; }
 .aksel-data-grid th[data-align="right"] .aksel-data-table__th-sort-button { justify-content: flex-end; }
-.overrides-dialog[open], .overrides-dialog::backdrop { animation: none; }
 
 .scan-overview {
   --schedule-ink: #203d65;
@@ -155,9 +169,11 @@ body { margin: 0; }
   .site-nav { width: 100%; }
   .main-content { padding-top: var(--ax-space-32); }
   .status-intro { gap: var(--ax-space-12); margin-bottom: var(--ax-space-24); }
-  .status-intro .spend-total dt { font-size: .875rem; }
-  .status-intro .spend-total dd { font-size: 1.375rem; }
+  .status-intro .spend-label { font-size: .875rem; }
+  .status-intro .spend-amount { font-size: 1.375rem; }
   .status-intro .spend-total .spend-note { font-size: .875rem; }
+  .usage-summary { gap: var(--ax-space-16); }
+  .usage-chart { min-height: 280px; height: 52vh; }
   .toolbar { column-gap: var(--ax-space-8); }
   .toolbar .search { flex-basis: 12rem; }
   .toolbar-filters { order: 1; flex-basis: 100%; }

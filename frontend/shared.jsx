@@ -1,5 +1,6 @@
-import React from "react";
-import { Alert, BodyShort, Heading, Link, Provider } from "@navikt/ds-react";
+import React, { useEffect, useState } from "react";
+import { Alert, BodyShort, Button, Dialog, Heading, Link, Provider } from "@navikt/ds-react";
+import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { en } from "@navikt/ds-react/locales";
 import "@navikt/ds-css";
 import "./theme.css";
@@ -42,12 +43,113 @@ export function ExternalLink({ href, children }) {
 }
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const COLORS = ["#1f6feb", "#0f766e", "#b45309", "#7c3aed", "#be123c", "#0369a1", "#4d7c0f", "#a21caf"];
 export const formatUsd = amount => usd.format(amount);
+const formatTokens = value => compact.format(value || 0);
+const DAY = 86400;
+
+function UsageTooltip({ active, payload, metric }) {
+  if (!active || !payload?.length) return null;
+  const row = payload[0].payload;
+  const items = payload.filter(item => Number(item.value) > 0);
+  if (!items.length) return null;
+  return <div className="usage-tooltip">
+    <strong>{new Date(row.ts * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</strong>
+    <ul>{items.map(item => {
+      const detail = row.details[item.dataKey];
+      return <li key={item.dataKey}>
+        <span className="usage-dot" style={{ background: item.color }}/>
+        <span className="usage-tooltip-model">{item.name}</span>
+        <strong>{metric === "tokens" ? `${formatTokens(detail.tokens)} tokens` : formatUsd(detail.estimated_usd)}</strong>
+        <small>{detail.input.toLocaleString()} in · {detail.output.toLocaleString()} out · {detail.reasoning.toLocaleString()} reasoning · {detail.cache_read.toLocaleString()} cache read</small>
+      </li>;
+    })}</ul>
+  </div>;
+}
+
+function UsageDialog({ close }) {
+  const [usage, setUsage] = useState(null);
+  const [error, setError] = useState("");
+  const [metric, setMetric] = useState("tokens");
+  useEffect(() => {
+    let active = true;
+    fetch("/usage.json", { cache: "no-store" })
+      .then(response => response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)))
+      .then(data => { if (active) setUsage(data); })
+      .catch(err => { if (active) setError(err.message); });
+    return () => { active = false; };
+  }, []);
+  const rows = [];
+  if (usage?.points) {
+    const byTime = new Map();
+    for (const point of usage.points) {
+      let row = byTime.get(point.ts);
+      if (!row) { row = { ts: point.ts, details: {} }; byTime.set(point.ts, row); }
+      row[point.model] = metric === "tokens" ? point.tokens : point.estimated_usd;
+      row.details[point.model] = point;
+    }
+    rows.push(...[...byTime.values()].sort((a, b) => a.ts - b.ts));
+  }
+  const bucket = usage?.bucket_seconds || 3600;
+  const timeTick = value => {
+    const date = new Date(value * 1000);
+    return bucket < DAY
+      ? date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit" })
+      : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  };
+  const valueTick = value => metric === "tokens" ? formatTokens(value) : `$${Number(value).toFixed(value < 0.1 ? 3 : 2)}`;
+  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
+    <Dialog.Popup position="fullscreen" className="usage-dialog">
+      <Dialog.Header>
+        <Dialog.Title>Usage over time</Dialog.Title>
+        <Dialog.Description>Token use and estimated API-rate cost by model. Workspace and project names stay private.</Dialog.Description>
+      </Dialog.Header>
+      <Dialog.Body className="usage-dialog-body">
+        {error && <Alert variant="error">Usage could not be loaded: {error}</Alert>}
+        {!usage && !error && <BodyShort>Loading usage…</BodyShort>}
+        {usage && <>
+          <div className="usage-toolbar">
+            <dl className="usage-summary">
+              <div><dt>Tokens</dt><dd>{formatTokens(usage.totals?.tokens)}</dd></div>
+              <div><dt>Estimated cost</dt><dd>{formatUsd(usage.totals?.estimated_usd || 0)}</dd></div>
+            </dl>
+            <div className="usage-toggle" role="group" aria-label="Graph metric">
+              <Button size="small" variant={metric === "tokens" ? "primary" : "secondary"} onClick={() => setMetric("tokens")}>Tokens</Button>
+              <Button size="small" variant={metric === "estimated" ? "primary" : "secondary"} onClick={() => setMetric("estimated")}>Estimated cost</Button>
+            </div>
+          </div>
+          {rows.length && usage.models?.length ? <div className="usage-chart">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={rows} margin={{ top: 8, right: 24, bottom: 8, left: 8 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false}/>
+                <XAxis dataKey="ts" type="number" scale="time" domain={["dataMin", "dataMax"]} tickFormatter={timeTick} minTickGap={36}/>
+                <YAxis width={64} tickFormatter={valueTick} allowDecimals={metric === "estimated"}/>
+                <Tooltip content={<UsageTooltip metric={metric}/>}/>
+                <Legend wrapperStyle={{ fontSize: 12 }}/>
+                {usage.models.map((model, index) => <Line key={model.id} type="monotone" dataKey={model.id} name={model.id}
+                  stroke={COLORS[index % COLORS.length]} strokeWidth={2} dot={false} activeDot={{ r: 4 }} isAnimationActive={false}/>)}
+              </LineChart>
+            </ResponsiveContainer>
+          </div> : <BodyShort className="muted">No recorded usage yet.</BodyShort>}
+          <BodyShort size="small" className="muted">Z.AI Coding Plan usage is estimated from token counts at rough API list prices; OpenRouter uses its recorded cost.</BodyShort>
+        </>}
+      </Dialog.Body>
+      <Dialog.Footer>
+        <Dialog.CloseTrigger><Button variant="secondary">Close</Button></Dialog.CloseTrigger>
+      </Dialog.Footer>
+    </Dialog.Popup>
+  </Dialog>;
+}
 
 export function SpendTotal({ amount, loading }) {
-  return <dl className="spend-total">
-    <dt>Estimated total spend</dt>
-    <dd>{loading ? "Loading" : Number.isFinite(amount) ? formatUsd(amount) : "Unavailable"}</dd>
-    <dd className="spend-note">Recorded OpenRouter estimates in USD</dd>
-  </dl>;
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className="spend-total spend-total-button" onClick={() => setOpen(true)} aria-haspopup="dialog">
+      <span className="spend-label">Estimated total spend</span>
+      <span className="spend-amount">{loading ? "Loading" : Number.isFinite(amount) ? formatUsd(amount) : "Unavailable"}</span>
+      <span className="spend-note">Recorded provider usage · View graph</span>
+    </button>
+    {open && <UsageDialog close={() => setOpen(false)}/>}
+  </>;
 }

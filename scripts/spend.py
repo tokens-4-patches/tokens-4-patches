@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read recorded OpenCode OpenRouter cost estimates without exposing messages."""
+"""Read recorded OpenCode usage without exposing messages or credentials."""
 from __future__ import annotations
 
 import json
@@ -14,6 +14,123 @@ from urllib.parse import quote
 
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "state/opencode-v1/data/opencode/opencode.db"
 
+# Rough API list prices in USD per million tokens. Subscription providers such
+# as the Z.AI Coding Plan record zero cost, so their usage is estimated from
+# the token counts at these rates.
+TOKEN_PRICES = {
+    'zai-coding-plan': {
+        'input': Decimal('0.60'),
+        'output': Decimal('2.20'),
+        'cache_read': Decimal('0.11'),
+        'cache_write': Decimal('0.60'),
+    },
+}
+HOUR = 3600
+DAY = 86400
+BILLED_PROVIDERS = frozenset(TOKEN_PRICES) | {'openrouter'}
+
+
+def _count(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if not math.isfinite(value) or value < 0:
+        return 0
+    return int(value)
+
+
+def _recorded(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return Decimal(str(value))
+
+
+def _usage(data) -> dict[str, int]:
+    tokens = data.get('tokens') if isinstance(data, dict) else None
+    tokens = tokens if isinstance(tokens, dict) else {}
+    cache = tokens.get('cache') if isinstance(tokens.get('cache'), dict) else {}
+    parts = {
+        'input': _count(tokens.get('input')),
+        'output': _count(tokens.get('output')),
+        'reasoning': _count(tokens.get('reasoning')),
+        'cache_read': _count(cache.get('read')),
+        'cache_write': _count(cache.get('write')),
+    }
+    parts['total'] = max(_count(tokens.get('total')), sum(parts.values()))
+    return parts
+
+
+def _cost(provider: str, recorded, usage: dict[str, int]) -> Decimal:
+    if provider == 'openrouter':
+        return recorded if recorded is not None else Decimal(0)
+    if recorded is not None and recorded > 0:
+        return recorded
+    prices = TOKEN_PRICES.get(provider)
+    if prices is None:
+        return recorded if recorded is not None else Decimal(0)
+    amount = (
+        usage['input'] * prices['input']
+        + usage['output'] * prices['output']
+        + usage['reasoning'] * prices['output']
+        + usage['cache_read'] * prices['cache_read']
+        + usage['cache_write'] * prices['cache_write']
+    ) / Decimal(1_000_000)
+    return amount
+
+
+def _rows(db: Path, workspaces: dict[str, str]):
+    """Return (workspace repo, message object) for assistant messages."""
+    uri = f"file:{quote(str(db.resolve()), safe='/')}?mode=ro"
+    result = []
+    with closing(sqlite3.connect(uri, uri=True, timeout=1)) as conn:
+        for directory, raw in conn.execute(
+                "SELECT session.directory, message.data FROM message "
+                "JOIN session ON message.session_id = session.id"):
+            if not isinstance(directory, str):
+                continue
+            repo = workspaces.get(str(Path(directory).resolve()))
+            if repo is None:
+                continue
+            try:
+                data = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(data, dict) or data.get('role') != 'assistant':
+                continue
+            if data.get('providerID') not in BILLED_PROVIDERS:
+                continue
+            result.append((repo, data))
+    return result
+
+
+def _message(data, provider: str):
+    usage = _usage(data)
+    recorded = _recorded(data.get('cost'))
+    cost = _cost(provider, recorded, usage)
+    if usage['total'] == 0 and cost == 0:
+        return None
+    return usage, cost
+
+
+def project_usage(db: Path, workspaces: dict[str, str]):
+    """Estimate each workspace's cost and token use; None means unavailable."""
+    try:
+        rows = _rows(db, workspaces)
+    except (OSError, sqlite3.Error):
+        return None
+    totals = defaultdict(lambda: {'cost': Decimal(0), 'tokens': 0})
+    for repo, data in rows:
+        provider = data['providerID']
+        parsed = _message(data, provider)
+        if parsed is None:
+            continue
+        usage, cost = parsed
+        totals[repo]['cost'] += cost
+        totals[repo]['tokens'] += usage['total']
+    return {repo: {'estimated_usd': float(item['cost']), 'tokens': item['tokens']}
+            for repo, item in totals.items()}
+
 
 def project_spend(db: Path, workspaces: dict[str, str]) -> dict[str, float] | None:
     """Sum each assistant message once, including child sessions, by workspace.
@@ -21,44 +138,114 @@ def project_spend(db: Path, workspaces: dict[str, str]) -> dict[str, float] | No
     None means the database is unavailable or incompatible, not zero spend.
     Only exact workspace directories are attributed; unrelated sessions are ignored.
     """
-    try:
-        uri = f"file:{quote(str(db.resolve()), safe='/')}?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as conn:
-            rows = conn.execute(
-                "SELECT session.directory, message.data FROM message "
-                "JOIN session ON message.session_id = session.id"
-            )
-            totals: dict[str, list[Decimal]] = defaultdict(list)
-            for directory, raw in rows:
-                if not isinstance(directory, str):
-                    continue
-                repo = workspaces.get(str(Path(directory).resolve()))
-                if repo is None:
-                    continue
-                try:
-                    data = json.loads(raw)
-                except (TypeError, ValueError):
-                    continue
-                if not isinstance(data, dict) or data.get("role") != "assistant" or data.get("providerID") != "openrouter":
-                    continue
-                cost = data.get("cost")
-                if isinstance(cost, (float, int)) and not isinstance(cost, bool) and math.isfinite(cost) and cost >= 0:
-                    totals[repo].append(Decimal(str(cost)))
-            return {repo: float(sum(costs)) for repo, costs in totals.items()}
-    except (OSError, sqlite3.Error):
+    usage = project_usage(db, workspaces)
+    if usage is None:
         return None
+    return {repo: item['estimated_usd'] for repo, item in usage.items()}
+
+
+def combined_usage(sources: dict[Path, dict[str, str]]):
+    totals = defaultdict(lambda: {'cost': Decimal(0), 'tokens': 0})
+    for db, workspaces in sources.items():
+        amounts = project_usage(db, workspaces)
+        if amounts is None:
+            return None
+        for repo, item in amounts.items():
+            totals[repo]['cost'] += Decimal(str(item['estimated_usd']))
+            totals[repo]['tokens'] += item['tokens']
+    return {repo: {'estimated_usd': float(item['cost']), 'tokens': item['tokens']}
+            for repo, item in totals.items()} if sources else None
 
 
 def combined_spend(sources: dict[Path, dict[str, str]]) -> dict[str, float] | None:
-    totals = defaultdict(Decimal)
-    for db, workspaces in sources.items():
-        amounts = project_spend(db, workspaces)
-        if amounts is None:
-            return None
-        for repo, amount in amounts.items():
-            totals[repo] += Decimal(str(amount))
-    return {repo: float(amount) for repo, amount in totals.items()} if sources else None
+    usage = combined_usage(sources)
+    if usage is None:
+        return None
+    return {repo: item['estimated_usd'] for repo, item in usage.items()}
 
 
 def total_project_spend(spend: dict[str, float] | None) -> float | None:
     return None if spend is None else float(sum(Decimal(str(amount)) for amount in spend.values()))
+
+
+def _bucket_seconds(span: int) -> int:
+    for limit, bucket in (
+        (3 * DAY, HOUR),
+        (7 * DAY, 3 * HOUR),
+        (14 * DAY, 6 * HOUR),
+        (30 * DAY, 12 * HOUR),
+        (90 * DAY, DAY),
+        (365 * DAY, 7 * DAY),
+    ):
+        if span <= limit:
+            return bucket
+    return 30 * DAY
+
+
+def usage_history(sources: dict[Path, dict[str, str]]):
+    """Build a public, per-model token and estimated-cost time series.
+
+    Only model IDs, bucket timestamps, token counts and estimated costs leave
+    this function. Workspace paths, messages, sessions and project names stay
+    private.
+    """
+    events = []
+    models = {}
+    for db, workspaces in sources.items():
+        try:
+            rows = _rows(db, workspaces)
+        except (OSError, sqlite3.Error):
+            continue
+        for _repo, data in rows:
+            provider, model = data['providerID'], data.get('modelID')
+            if not isinstance(model, str) or not model:
+                continue
+            parsed = _message(data, provider)
+            if parsed is None:
+                continue
+            when = data.get('time')
+            created = when.get('created') if isinstance(when, dict) else None
+            if isinstance(created, bool) or not isinstance(created, (int, float)) or not math.isfinite(created) or created <= 0:
+                continue
+            ts = int(created) // 1000
+            model_id = f'{provider}/{model}'
+            models[model_id] = {'id': model_id, 'provider': provider, 'model': model}
+            events.append((ts, model_id, parsed[0], parsed[1]))
+    if not events:
+        return {'bucket_seconds': HOUR, 'start': None, 'end': None,
+                'models': [], 'points': [], 'totals': {'tokens': 0, 'estimated_usd': 0.0}}
+
+    first, last = min(event[0] for event in events), max(event[0] for event in events)
+    bucket = _bucket_seconds(last - first)
+    start, end = first - first % bucket, last - last % bucket
+    buckets = list(range(start, end + bucket, bucket))
+    points = {(ts, model_id): {'tokens': 0, 'input': 0, 'output': 0, 'reasoning': 0,
+                               'cache_read': 0, 'cache_write': 0, 'estimated_usd': Decimal(0)}
+              for ts in buckets for model_id in models}
+    totals = {'tokens': 0, 'estimated_usd': Decimal(0)}
+    for ts, model_id, usage, cost in events:
+        item = points[(ts - ts % bucket, model_id)]
+        item['tokens'] += usage['total']
+        for field in ('input', 'output', 'reasoning', 'cache_read', 'cache_write'):
+            item[field] += usage[field]
+        item['estimated_usd'] += cost
+        totals['tokens'] += usage['total']
+        totals['estimated_usd'] += cost
+    rows = []
+    for ts in buckets:
+        for model_id in sorted(models):
+            item = points[(ts, model_id)]
+            rows.append({
+                'ts': ts, 'model': model_id, 'tokens': item['tokens'],
+                'input': item['input'], 'output': item['output'], 'reasoning': item['reasoning'],
+                'cache_read': item['cache_read'], 'cache_write': item['cache_write'],
+                'estimated_usd': float(item['estimated_usd']),
+            })
+    return {
+        'bucket_seconds': bucket,
+        'start': start,
+        'end': end,
+        'models': [models[model_id] for model_id in sorted(models)],
+        'points': rows,
+        'totals': {'tokens': totals['tokens'], 'estimated_usd': float(totals['estimated_usd'])},
+    }

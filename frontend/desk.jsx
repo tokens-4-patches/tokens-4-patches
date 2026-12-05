@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ActionMenu, Accordion, BodyShort, Button, Heading, Link, Modal, Pagination, Select, Switch, TextField } from '@navikt/ds-react';
+import { ActionMenu, Accordion, BodyShort, Button, Dialog, Heading, Link, Pagination, Select, Switch, TextField } from '@navikt/ds-react';
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
 import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
@@ -96,16 +96,18 @@ function ModelForm({ repo = null, saved, busy, change, inherited, endpoint = '/a
 }
 
 function ProjectSettings({ row, data, busy, change, close }) {
-  const dialog = useRef(null);
   const [failed, setFailed] = useState(false);
-  useEffect(() => {dialog.current.showModal();}, []);
-  return <dialog ref={dialog} onClose={close} aria-labelledby="override-heading" className="project-dialog"><div className="stack">
-    <Heading id="override-heading" level="2" size="medium">Overrides for {row.repo}</Heading>
-    <StageCards profile={data.stages} repo={row.repo} change={change} busy={busy}/>
-    <ModelForm repo={row.repo} saved={row.model} inherited={data.default_model} busy={busy} change={async (...args) => {const ok = await change(...args); if (ok) close(); else setFailed(true); return ok;}}/>
-    {failed && <BodyShort role="alert">Override not saved. Check the model ID and try again.</BodyShort>}
-    <div><Button variant="secondary" onClick={close}>Close</Button></div>
-  </div></dialog>;
+  return <Dialog open onOpenChange={open => {if (!open) close();}}>
+    <Dialog.Popup width="large">
+      <Dialog.Header><Dialog.Title>Overrides for {row.repo}</Dialog.Title></Dialog.Header>
+      <Dialog.Body><div className="stack">
+        <StageCards profile={data.stages} repo={row.repo} change={change} busy={busy}/>
+        <ModelForm repo={row.repo} saved={row.model} inherited={data.default_model} busy={busy} change={async (...args) => {const ok = await change(...args); if (ok) close(); else setFailed(true); return ok;}}/>
+        {failed && <BodyShort role="alert">Override not saved. Check the model ID and try again.</BodyShort>}
+      </div></Dialog.Body>
+      <Dialog.Footer><Dialog.CloseTrigger><Button variant="secondary">Close</Button></Dialog.CloseTrigger></Dialog.Footer>
+    </Dialog.Popup>
+  </Dialog>;
 }
 
 const runStateNames = {running: 'Running', done: 'Finished', failed: 'Failed', interrupted: 'Interrupted'};
@@ -126,7 +128,7 @@ function moment(value) {
 function Activity({ row, queued }) {
   const run = row.run;
   if (row.running) return <span className="cell-stack">
-    <strong>{run ? stageName(run.phase) : 'Starting'}</strong>
+    <strong className="working"><span className="spinner" aria-hidden="true"/>{run ? stageName(run.phase) : 'Starting'}</strong>
     <small className="cell-meta">{run?.state === 'running' ? 'Running now' : 'Preparing workspace'}</small>
   </span>;
   if (queued) return 'Queued';
@@ -137,36 +139,44 @@ function Activity({ row, queued }) {
 }
 
 function RunDetails({ row, busy, change, close }) {
-  const dialog = useRef(null);
   const run = row.run;
-  useEffect(() => {dialog.current.showModal();}, []);
   async function resume() {
     const start = resumePoint(run);
     if (window.confirm(`Resume ${row.repo} from ${start}? The scanner continues with the phases saved for this target.`)
         && await change('/api/resume', {repo: row.repo}, `${row.repo} queued to resume from ${start}.`)) close();
   }
-  return <dialog ref={dialog} onClose={close} aria-labelledby="run-heading" className="project-dialog run-dialog"><div className="stack">
-    <Heading id="run-heading" level="2" size="medium">Run activity for {row.repo}</Heading>
-    <BodyShort>{row.running ? 'Running now.' : 'Not running.'}
-      {run?.started_at && <> Started <time dateTime={run.started_at}>{moment(run.started_at)}</time>.</>}</BodyShort>
-    {run ? <>
-      <dl className="record-fields">
-        <div><dt>Stage</dt><dd>{stageName(run.phase)}</dd></div>
-        <div><dt>State</dt><dd>{runStateNames[run.state] || run.state}</dd></div>
-        {run.ts && <div><dt>Updated</dt><dd><time dateTime={run.ts}>{moment(run.ts)}</time></dd></div>}
-      </dl>
-      <Heading level="3" size="small">Stage history</Heading>
-      <ol className="run-timeline">{run.history.map((event, index) => <li key={`${event.ts || ''}:${index}`}>
-        <span>{stageName(event.phase)}</span>
-        <small>{runStateNames[event.state] || event.state}{event.ts ? ` · ${moment(event.ts)}` : ''}</small>
-      </li>)}</ol>
-    </> : <BodyShort>No scan stage has been recorded for this target yet. Start it with Run now, or wait for the scanner.</BodyShort>}
-    <div className="table-actions">
-      <Button variant="secondary" onClick={close}>Close</Button>
-      {run?.state === 'interrupted' && <Button loading={busy} disabled={busy} onClick={resume}>
-        {run.phase ? `Resume from phase ${run.phase}` : 'Resume interrupted run'}</Button>}
-    </div>
-  </div></dialog>;
+  return <Dialog open onOpenChange={open => {if (!open) close();}}>
+    <Dialog.Popup width="large">
+      <Dialog.Header>
+        <Dialog.Title>Run activity for {row.repo}</Dialog.Title>
+        <Dialog.Description>{row.running ? 'This run is active now.' : 'This run is not currently active.'}</Dialog.Description>
+      </Dialog.Header>
+      <Dialog.Body><div className="stack">
+        {run?.started_at && <BodyShort size="small" className="muted">Started <time dateTime={run.started_at}>{moment(run.started_at)}</time></BodyShort>}
+        {run ? <>
+          <dl className="record-fields">
+            <div><dt>Stage</dt><dd>
+              {run.state === 'running'
+                ? <span className="working"><span className="spinner" aria-hidden="true" />{stageName(run.phase)}</span>
+                : stageName(run.phase)}
+            </dd></div>
+            <div><dt>State</dt><dd>{runStateNames[run.state] || run.state}</dd></div>
+            {run.ts && <div><dt>Updated</dt><dd><time dateTime={run.ts}>{moment(run.ts)}</time></dd></div>}
+          </dl>
+          <Heading level="3" size="small">Stage history</Heading>
+          <ol className="run-timeline">{run.history.map((event, index) => <li key={`${event.ts || ''}:${index}`}>
+            <span>{stageName(event.phase)}</span>
+            <small>{runStateNames[event.state] || event.state}{event.ts ? ` · ${moment(event.ts)}` : ''}</small>
+          </li>)}</ol>
+        </> : <BodyShort>No scan stage has been recorded for this target yet. Start it with Run now, or wait for the scanner.</BodyShort>}
+      </div></Dialog.Body>
+      <Dialog.Footer>
+        <Dialog.CloseTrigger><Button variant="secondary">Close</Button></Dialog.CloseTrigger>
+        {run?.state === 'interrupted' && <Button loading={busy} disabled={busy} onClick={resume}>
+          {run.phase ? `Resume from phase ${run.phase}` : 'Resume interrupted run'}</Button>}
+      </Dialog.Footer>
+    </Dialog.Popup>
+  </Dialog>;
 }
 
 function deletionSummary(repo, result) {
@@ -272,21 +282,26 @@ function Records({ data, busy, change, request, message }) {
       <Button type="submit" disabled={busy || !target.trim()}>Add target</Button></form>}
     {edited && <ProjectSettings row={edited} data={data} busy={busy} change={change} close={() => setEditing(null)}/>}
     {inspected && <RunDetails row={inspected} busy={busy} change={change} close={() => setInspecting(null)}/>}
-    {removedRow && <Modal open onClose={closeDelete} aria-labelledby="delete-heading">
-      <Modal.Header><Heading id="delete-heading" level="2" size="medium">Permanently delete {removedRow.repo}?</Heading></Modal.Header>
-      <Modal.Body><div className="stack">
-        <BodyShort>This cannot be undone. Removing a target keeps its records; deleting them erases the following from this host:</BodyShort>
-        <ul className="delete-list">
-          <li>{removedRow.count ? `${removedRow.count} saved findings and their review and submission records` : 'Saved findings and their review and submission records'}</li>
-          <li>The scan workspace (source snapshot, evidence, report) and the target clone</li>
-          <li>Scan overrides, public visibility and the patch model override</li>
-          <li>Submission previews and saved patch jobs</li>
-        </ul>
-        <BodyShort>Reports already sent to GitHub are not affected.</BodyShort>
-        {deleteError && <BodyShort role="alert">{deleteError}</BodyShort>}
-      </div></Modal.Body>
-      <Modal.Footer><Button variant="danger" disabled={busy} onClick={() => deleteTarget(removedRow.repo)}>Delete permanently</Button><Button variant="secondary" onClick={closeDelete}>Cancel</Button></Modal.Footer>
-    </Modal>}
+    {removedRow && <Dialog open onOpenChange={open => {if (!open) closeDelete();}}>
+      <Dialog.Popup>
+        <Dialog.Header><Dialog.Title>Permanently delete {removedRow.repo}?</Dialog.Title></Dialog.Header>
+        <Dialog.Body><div className="stack">
+          <BodyShort>This cannot be undone. Removing a target keeps its records; deleting them erases the following from this host:</BodyShort>
+          <ul className="delete-list">
+            <li>{removedRow.count ? `${removedRow.count} saved findings and their review and submission records` : 'Saved findings and their review and submission records'}</li>
+            <li>The scan workspace (source snapshot, evidence, report) and the target clone</li>
+            <li>Scan overrides, public visibility and the patch model override</li>
+            <li>Submission previews and saved patch jobs</li>
+          </ul>
+          <BodyShort>Reports already sent to GitHub are not affected.</BodyShort>
+          {deleteError && <BodyShort role="alert">{deleteError}</BodyShort>}
+        </div></Dialog.Body>
+        <Dialog.Footer>
+          <Button variant="danger" disabled={busy} onClick={() => deleteTarget(removedRow.repo)}>Delete permanently</Button>
+          <Dialog.CloseTrigger><Button variant="secondary">Cancel</Button></Dialog.CloseTrigger>
+        </Dialog.Footer>
+      </Dialog.Popup>
+    </Dialog>}
   </Panel>;
 }
 

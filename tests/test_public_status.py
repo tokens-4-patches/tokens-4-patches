@@ -209,6 +209,33 @@ class PublicStatusTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
 
+    def test_usage_endpoint_exposes_only_aggregate_models_and_tokens(self) -> None:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("INSERT INTO session VALUES (?, ?)", ("usage", str(self.work)))
+            conn.execute("INSERT INTO message VALUES (?, ?, ?)", ("usage", "usage", json.dumps({
+                "role": "assistant", "providerID": "zai-coding-plan", "modelID": "glm-5.3-flash",
+                "cost": 0, "tokens": {"total": 3000, "input": 1000, "output": 500, "reasoning": 100,
+                                       "cache": {"read": 1400, "write": 0}},
+                "time": {"created": 1796471364000}, "secret": "do not expose",
+            })))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, runs_dir=self.runs, spend_db=self.db, config=self.config))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urlopen(f"http://127.0.0.1:{server.server_port}/usage.json") as response:
+                usage = json.load(response)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+        self.assertEqual(usage["totals"]["tokens"], 3000)
+        self.assertAlmostEqual(usage["totals"]["estimated_usd"], 0.002074)
+        self.assertEqual([model["id"] for model in usage["models"]], ["zai-coding-plan/glm-5.3-flash"])
+        rendered = json.dumps(usage)
+        self.assertNotIn(str(self.work), rendered)
+        self.assertNotIn("do not expose", rendered)
+        self.assertNotIn("acme/active", rendered)
+
     def test_react_page_and_assets_are_served_locally(self) -> None:
         server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, runs_dir=self.runs, spend_db=self.db, config=self.config))
         thread = threading.Thread(target=server.serve_forever, daemon=True)

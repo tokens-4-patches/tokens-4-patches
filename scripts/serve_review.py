@@ -19,7 +19,7 @@ import model_catalog
 import model_config
 
 from review_records import inventory, set_decision
-from serve_status import public_cycle
+from serve_status import public_cycle, usage_status
 from target_visibility import change_pool, set_public
 from repo_config import parse
 import review_submission
@@ -265,6 +265,13 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 # cache current; the review service just reads it.
                 models = catalog.snapshot() if catalog is not None else model_catalog.read_snapshot(data_root)
                 self.respond(200, json.dumps(models).encode(), 'application/json')
+            elif path == '/usage.json' and data_root is not None:
+                try:
+                    opencode = data_root / 'state/opencode-v1/data/opencode/opencode.db'
+                    usage = usage_status(data_root / 'runs', opencode, data_root / 'state', jobs)
+                except (OSError, ValueError, sqlite3.Error):
+                    return self.respond(503, b'Usage is unavailable.', 'text/plain')
+                self.respond(200, json.dumps(usage).encode(), 'application/json')
             elif path in ('/', '/findings', '/findings.html') and data_root is not None:
                 heading = 'Admin dashboard' if path == '/' else 'Findings'
                 self.respond(200, admin_page.substitute(heading=heading).encode(), 'text/html; charset=utf-8')

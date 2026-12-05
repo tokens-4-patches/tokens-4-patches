@@ -125,6 +125,9 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertIn('<h1>Admin dashboard</h1>', self.request()[2])
         self.assertIn('<h1>Findings</h1>', self.request(route='/findings.html')[2])
         self.assertEqual(self.request(route='/api/inventory')[0], 401)
+        status, _, usage = self.request(route='/usage.json')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(usage)['models'], [])
         def inventory():
             return json.loads(self.request(route='/api/inventory', headers=headers)[2])
         self.assertEqual(inventory()['findings'][0]['summary'], 'Review this record.')

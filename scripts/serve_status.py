@@ -16,7 +16,7 @@ from urllib.parse import unquote, urlparse
 
 from collect_status import read_json, runner_lock_held
 from repo_config import normalize, parse
-from spend import DEFAULT_DB, combined_spend, total_project_spend
+from spend import DEFAULT_DB, combined_spend, total_project_spend, usage_history
 import target_visibility
 
 WEB_ROOT = Path(__file__).resolve().parent.parent / "web"
@@ -104,7 +104,8 @@ def patch_activity(state: Path, jobs: Path, sources: dict, running: set) -> None
                 sources.setdefault(db.resolve(), {})[str(workspace.resolve())] = repo
 
 
-def project_activity(runs_dir: Path, db: Path, state: Path, jobs: Path):
+def project_sources(runs_dir: Path, db: Path, state: Path, jobs: Path):
+    """Return the running repos and the databases that hold their usage."""
     running = set()
     workspaces = {}
     if runs_dir.is_dir():
@@ -123,7 +124,19 @@ def project_activity(runs_dir: Path, db: Path, state: Path, jobs: Path):
                 running.add(repo)
     sources = {db.resolve(): workspaces} if db.exists() or workspaces else {}
     patch_activity(state, jobs, sources, running)
+    return running, sources
+
+
+def project_activity(runs_dir: Path, db: Path, state: Path, jobs: Path):
+    running, sources = project_sources(runs_dir, db, state, jobs)
     return running, combined_spend(sources)
+
+
+def usage_status(runs_dir: Path, db: Path = DEFAULT_DB, state: Path | None = None,
+                 jobs: Path | None = None):
+    state = state if state is not None else runs_dir.parent / 'state'
+    _, sources = project_sources(runs_dir, db, state, jobs if jobs is not None else state)
+    return usage_history(sources)
 
 
 def public_status(runs_dir: Path, db: Path = DEFAULT_DB, config: Path = DEFAULT_CONFIG,
@@ -189,6 +202,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ("/status.json", "/status"):
             payload = public_status(self.runs_dir, self.spend_db, self.config, self.state, self.jobs)
+            body = json.dumps(payload).encode()
+            self._send(200, body, "application/json; charset=utf-8")
+            return
+
+        if path == "/usage.json":
+            payload = usage_status(self.runs_dir, self.spend_db, self.state, self.jobs)
             body = json.dumps(payload).encode()
             self._send(200, body, "application/json; charset=utf-8")
             return
