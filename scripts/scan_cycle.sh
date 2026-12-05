@@ -12,7 +12,13 @@ list_file="$ROOT/config/repos.txt"
 [[ -r "$list_file" ]] || die "missing $list_file" "$UNAVAILABLE"
 mkdir -p "$RUNS_DIR"
 
-mapfile -t repos < <(python3 "$APP/scripts/repo_config.py" --config "$list_file" list)
+# Least recently completed first, so an interrupted cycle resumes with the
+# targets it did not reach instead of starting from the top of the file.
+# Fall back to configuration order when no saved history is readable.
+mapfile -t repos < <(
+  python3 "$APP/scripts/scan_order.py" --data-root "$ROOT" order --config "$list_file" \
+    || python3 "$APP/scripts/repo_config.py" --config "$list_file" list
+)
 (( ${#repos[@]} > 0 )) || die "no targets in $list_file"
 
 log "running ${#repos[@]} targets, JOBS=$jobs, phases=$phases"

@@ -90,6 +90,8 @@ def purge(root, db, repo, jobs=None) -> dict:
                                 if isinstance(key, str) and key.casefold().startswith(prefix)]
                         conn.executemany(f'DELETE FROM {table} WHERE finding_key=?', [(key,) for key in keys])
                         records += len(keys)
+                    if conn.execute("SELECT 1 FROM sqlite_schema WHERE name='scan_order' AND type='table'").fetchone():
+                        conn.execute('DELETE FROM scan_order WHERE repo=?', (slug,))
 
         choices = target_visibility.load(config)
         kept = {name: public for name, public in choices.items() if name.casefold() != slug.casefold()}

@@ -86,7 +86,7 @@ The scanner runs [CodeCome](https://github.com/pruiz/CodeCome) on each target in
 
 `t4p run` uses the saved global phase selection when no phases are given. A target's own selection applies to automatic cycles and `t4p cycle`; phases given on the command line are kept as given. A phase uses the target's model, then the global phase model, then the default model. Before a phase starts, the scanner checks that its model's provider key is set.
 
-The scheduler starts paused. Enable it under **Scanner stages**, or it runs no automatic cycles. It reads `config/schedule.json` every ten seconds and starts a cycle once the interval has elapsed; enabling it can start one immediately. **Pause scanner** stops new cycles while a running cycle finishes.
+The scheduler starts paused. Enable it under **Scanner stages**, or it runs no automatic cycles. It reads `config/schedule.json` every ten seconds and starts a cycle once the interval has elapsed; enabling it can start one immediately. **Pause scanner** stops new cycles while a running cycle finishes. Within a cycle, every target is scanned once, least recently completed first; the history is kept in `state/findings.sqlite3`, so a restart continues with the targets the interrupted cycle did not reach instead of starting from the top of `config/repos.txt`.
 
 Phases 4–6 cost the most, so start with phases 1–3 or a long interval to measure cost for your targets. If a cycle cannot start because a tool, Docker or the first phase's provider key is unavailable, it spends nothing and retries after ten minutes. The first run for each workspace creates a Python environment and installs CodeQL. CodeCome is cloned into the data root on first use and follows its upstream default branch.
 

@@ -49,7 +49,19 @@ prepare_opencode_config "$work"
 write_meta "$work" "$slug"
 emit_event "$work" "" "running" 0
 initializing=1
-trap 'rc=$?; if (( initializing && rc != 0 )); then emit_event "$work" "" "failed" "$rc"; fi' EXIT
+attempted=0
+finish_run() {
+  local rc=$?
+  if (( initializing && rc != 0 )); then emit_event "$work" "" "failed" "$rc"; fi
+  # Record completion (including failure) so the next cycle moves on to the
+  # targets this one did not reach. A killed run skips this and stays oldest.
+  if (( attempted )); then
+    python3 "$APP/scripts/scan_order.py" --data-root "$ROOT" record \
+      --repo "$slug" --status "$rc" >/dev/null 2>&1 \
+      || warn "could not record the scan order for $slug"
+  fi
+}
+trap finish_run EXIT
 
 log "workspace: $work"
 log "model: $CODECOME_MODEL"
@@ -60,6 +72,7 @@ if (( prepare_only )); then
 fi
 initializing=0
 require_docker
+attempted=1
 
 for p in $phases; do
   # Saved phase models are already provider-qualified.

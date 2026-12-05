@@ -449,9 +449,12 @@ class FindingsReviewTest(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db, db:
             for table in ('reviews', 'submissions'):
                 db.execute(f'CREATE TABLE {table} (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)')
+            db.execute('CREATE TABLE scan_order (repo TEXT PRIMARY KEY COLLATE NOCASE, last_finished_at REAL NOT NULL, last_status INTEGER, runs INTEGER NOT NULL DEFAULT 0)')
             db.execute('INSERT INTO reviews VALUES (?, ?)', ('owner/project#CC-01', '{"status":"irrelevant"}'))
             db.execute('INSERT INTO reviews VALUES (?, ?)', ('other/project#CC-01', '{"status":"irrelevant"}'))
             db.execute('INSERT INTO submissions VALUES (?, ?)', ('owner/project#CC-02', '{"status":"submitted"}'))
+            db.execute('INSERT INTO scan_order VALUES (?, ?, ?, ?)', ('owner/project', 1, 0, 1))
+            db.execute('INSERT INTO scan_order VALUES (?, ?, ?, ?)', ('other/project', 2, 0, 1))
         previews = root / 'state/advisories'
         previews.mkdir(parents=True)
         (previews / 'owner-project--CC-01.json').write_text('{}')
@@ -489,6 +492,7 @@ class FindingsReviewTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM reviews WHERE finding_key LIKE 'owner/project#%'").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT count(*) FROM submissions WHERE finding_key LIKE 'owner/project#%'").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT finding_key FROM reviews").fetchall(), [('other/project#CC-01',)])
+            self.assertEqual(db.execute("SELECT repo FROM scan_order").fetchall(), [('other/project',)])
         self.assertEqual((tools / 'codeql').read_text(), 'fixture')
         projects = json.loads(self.request(route='/api/inventory', headers=headers)[2])['projects']
         self.assertNotIn('owner/project', [project['repo'] for project in projects])
