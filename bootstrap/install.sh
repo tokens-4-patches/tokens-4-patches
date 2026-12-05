@@ -51,7 +51,7 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
   exit 1
 }
 git --version >/dev/null
-for file in "$root/t4p" "$root"/scripts/{serve_dashboard,serve_status,serve_review,service_ready,remediate,patch_feedback,patch_discovery,github_rate,security_route,scan_order}.py \
+for file in "$root/t4p" "$root"/scripts/{serve_dashboard,serve_status,serve_review,service_ready,remediate,patch_feedback,patch_discovery,patch_messages,github_rate,security_route,scan_order}.py \
             "$root"/scripts/{schedule_config,scan_config,review_submission}.py \
             "$root"/scripts/{scan_lib,scan_target,scan_cycle,scan_loop}.sh \
             "$root"/dashboard/{index.html,guide.html,dashboard.css,status.js} "$root/web/index.html" \

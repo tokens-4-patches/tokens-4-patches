@@ -129,6 +129,7 @@ class RemediationTest(unittest.TestCase):
                     patch.dict("os.environ", {"XDG_CONFIG_HOME": tmp, "OPENROUTER_MODEL": "", "ZAI_API_KEY": "", "ZHIPU_API_KEY": "",
                                               "OPENROUTER_API_KEY": "", **keys}), \
                     patch.object(remediate.github_credential, "worker_token", return_value="token"), \
+                    patch.object(remediate, "notify_status"), \
                     patch.object(remediate, "run", return_value={"status": "proposal_ready", "files": []}) as run, \
                     patch("sys.argv", ["remediate.py", self.repo, self.ghsa, "--state", tmp, *option]), \
                     redirect_stdout(io.StringIO()):

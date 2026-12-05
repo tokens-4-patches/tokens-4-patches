@@ -158,6 +158,19 @@ class PatchFeedbackTest(unittest.TestCase):
         self.assertTrue(job["pending_publish"])
         self.assertEqual(job["status"], "pull_request_opened")
 
+    def test_feedback_on_the_pull_request_replies_there(self):
+        self.job.update(status="pull_request_opened",
+                        url="https://github.com/owner/project-ghsa-2345-6789-cfgh/pull/1",
+                        commit="d" * 40)
+        self.save_job()
+        comments = [{**self.comment(8, "Please adjust this on the PR."), "surface": "pr", "channel": "pr"}]
+        with patch.object(patch_feedback, "deliver_reply", return_value=True) as deliver:
+            result, revise, publish = self.execute(comments)
+        self.assertEqual(result[0]["status"], "pull_request_opened")
+        self.assertEqual(revise.call_count, 1)
+        self.assertEqual(publish.call_count, 1)
+        self.assertEqual(deliver.call_args.args[6], "pr")
+
     def test_a_pending_publish_retries_without_new_comments(self):
         self.job.update(status="pull_request_opened", pending_publish=True,
                         url="https://github.com/owner/project-ghsa-2345-6789-cfgh/pull/1",

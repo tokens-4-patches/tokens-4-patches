@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Revise saved patch proposals from maintainer advisory comments.
+"""Revise saved patch proposals from maintainer advisory or pull-request comments.
 
 The timer runs this once a minute while a patch job has an unpublished
 proposal. A new or edited comment from anyone except the worker's own GitHub
 account resumes the existing OpenCode session with the whole human comment
-stack. The previous proposal is restored if the revision fails.
+stack. Replies go back to the channel that supplied the feedback. The previous
+proposal is restored if the revision fails.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import github_credential
 import github_rate
 import model_config
 import patch_agent
+import patch_messages
 import providers
 import remediate
 from target_visibility import atomic_text
@@ -59,39 +61,12 @@ def me_login(token):
     return login
 
 
-def comment(item):
-    if not isinstance(item, dict):
-        return None
-    number, body = item.get("id"), item.get("body")
-    user = item.get("user") if isinstance(item.get("user"), dict) else {}
-    author = user.get("login")
-    created, updated = item.get("created_at"), item.get("updated_at") or item.get("created_at")
-    if (type(number) is not int or number <= 0 or not isinstance(body, str)
-            or not isinstance(author, str) or not author
-            or not isinstance(created, str) or not isinstance(updated, str)):
-        return None
-    return {"id": number, "author": author, "created_at": created, "updated_at": updated, "body": body}
-
-
-def comments(token, repo, ghsa):
-    items = []
-    for page in range(1, MAX_PAGES + 1):
-        batch = api(token, f"/repos/{quote(repo, safe='/')}/security-advisories/"
-                          f"{quote(ghsa, safe='')}/comments?per_page={PAGE_SIZE}&page={page}")
-        if not isinstance(batch, list):
-            raise ValueError("GitHub returned an invalid comment list.")
-        items.extend(saved for saved in map(comment, batch) if saved is not None)
-        if len(batch) < PAGE_SIZE:
-            break
-    return items
+def comments(token, job):
+    return patch_messages.comments(token, job, api=api)
 
 
 def pr_number(job):
-    match = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]*)", job.get("url", ""))
-    fork = job.get("fork")
-    if not match or not isinstance(fork, dict) or match.group(1).casefold() != str(fork.get("name", "")).casefold():
-        return None
-    return int(match.group(2))
+    return patch_messages.pull_number(job)
 
 
 def terminal_state(token, job):
@@ -137,18 +112,29 @@ def reply_body(reply, files, url, revision):
     return "\n\n".join(parts)
 
 
-def deliver_reply(token, job, items, me, body, marker):
-    if any(item["author"] == me and marker in item["body"] for item in items):
-        return True
+def deliver_reply(token, job, items, me, body, marker, surface="advisory", directory=None):
     try:
-        api(token, f"/repos/{quote(job['repo'], safe='/')}/security-advisories/"
-                   f"{quote(job['ghsa'], safe='')}/comments", {"body": body})
-        return True
+        return patch_messages.post_comment(
+            token, surface, job, body, api=api,
+            state=directory.parent if directory is not None else None,
+            event=f"reply:{surface}:{job.get('reply_revision', job.get('revision', ''))}",
+            marker=marker, items=items)
     except urllib.error.HTTPError as exc:
         exc.close()
         return False
     except (OSError, ValueError):
         return False
+
+
+def notify_status(token, job, event, text, items=None, directory=None):
+    try:
+        patch_messages.post_status(token, job["repo"], job["ghsa"], event, text, api=api,
+                                   state=directory.parent if directory is not None else None,
+                                   items=items)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+    except (OSError, ValueError):
+        pass
 
 
 def stamp(value):
@@ -158,12 +144,17 @@ def stamp(value):
         return 0.0
 
 
+def seen_key(item):
+    channel = item.get("channel", "advisory")
+    return str(item["id"]) if channel == "advisory" else f"{channel}:{item['id']}"
+
+
 def recent(cursor, items, me, now):
     """The full human stack, unseen feedback, and whether it has settled."""
     human = sorted((item for item in items if item["author"] != me),
                    key=lambda item: (item["created_at"], item["id"]))
     seen = cursor.get("seen") if isinstance(cursor.get("seen"), dict) else {}
-    unseen = [item for item in human if seen.get(str(item["id"])) != body_hash(item["body"])]
+    unseen = [item for item in human if seen.get(seen_key(item)) != body_hash(item["body"])]
     if not unseen:
         return [], [], True
     newest = max(max(stamp(item["created_at"]), stamp(item["updated_at"])) for item in unseen)
@@ -177,6 +168,7 @@ def stack(items):
         if len(body) > MAX_BODY:
             body = body[:MAX_BODY] + "\n[comment truncated]"
         entry = {"id": item["id"], "author": item["author"],
+                 "surface": item.get("surface", "advisory"), "channel": item.get("channel", "advisory"),
                  "created_at": item["created_at"], "updated_at": item["updated_at"], "body": body}
         size = len(json.dumps(entry, ensure_ascii=False).encode("utf-8"))
         if result and total + size > MAX_TOTAL:
@@ -275,7 +267,7 @@ def load_cursor(directory):
         return {"seen": {}, "revision": 0}
     seen = data.get("seen") if isinstance(data.get("seen"), dict) else {}
     seen = {key: value for key, value in seen.items()
-            if isinstance(key, str) and key.isdigit() and isinstance(value, str)
+            if isinstance(key, str) and re.fullmatch(r"(?:[a-z_]+:)?\d+", key) and isinstance(value, str)
             and re.fullmatch(r"[0-9a-f]{64}", value)}
     revision = data.get("revision") if type(data.get("revision")) is int and data["revision"] >= 0 else 0
     return {"seen": seen, "revision": revision}
@@ -289,7 +281,7 @@ def advance_cursor(cursor, items, me, now):
     seen = cursor.setdefault("seen", {})
     for item in items:
         if item["author"] != me:
-            seen[str(item["id"])] = body_hash(item["body"])
+            seen[seen_key(item)] = body_hash(item["body"])
     cursor["last_checked"] = datetime.fromtimestamp(now, timezone.utc).replace(
         microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -447,32 +439,35 @@ def save_closure(directory, job):
 
 def retry_reply(token, job, items, me, directory):
     body, marker = job.get("pending_reply"), job.get("pending_reply_marker")
+    surface = job.get("pending_reply_surface", "advisory")
     if not isinstance(body, str) or not isinstance(marker, str):
         return
-    if deliver_reply(token, job, items or [], me, body, marker):
-        for field in ("pending_reply", "pending_reply_marker", "reply_attempts", "reply_error"):
+    if deliver_reply(token, job, items or [], me, body, marker, surface, directory):
+        for field in ("pending_reply", "pending_reply_marker", "pending_reply_surface",
+                      "reply_attempts", "reply_error"):
             job.pop(field, None)
         save_job(directory, job)
         return
     attempts = job.get("reply_attempts") if type(job.get("reply_attempts")) is int else 0
     attempts += 1
     if attempts >= 3:
-        for field in ("pending_reply", "pending_reply_marker", "reply_attempts"):
+        for field in ("pending_reply", "pending_reply_marker", "pending_reply_surface", "reply_attempts"):
             job.pop(field, None)
-        job["reply_error"] = "The advisory reply could not be posted."
+        job["reply_error"] = f"The {surface} reply could not be posted."
     else:
         job["reply_attempts"] = attempts
     save_job(directory, job)
 
 
-def queue_reply(token, job, items, me, directory, reply, files, revision):
+def queue_reply(token, job, items, me, directory, reply, files, revision, surface="advisory"):
     job["pending_reply"] = reply_body(reply, files, job.get("url"), revision)
     job["pending_reply_marker"] = reply_marker(revision)
+    job["pending_reply_surface"] = surface
     job["reply_attempts"] = 0
     retry_reply(token, job, items, me, directory)
 
 
-def publish_pending(state, directory, job, token, dry_run, items=None, me=None):
+def publish_pending(state, directory, job, token, dry_run, items=None, me=None, surface="advisory"):
     if dry_run:
         return {"job": directory.name, "status": "would_publish"}
     agent_dir = find_agent_dir(state, job)
@@ -505,9 +500,10 @@ def publish_pending(state, directory, job, token, dry_run, items=None, me=None):
         save_job(directory, job)
         return {"job": directory.name, "status": "revision_failed"}
     reply, files, revision = job.pop("reply_text", None), job.pop("reply_files", None), job.pop("reply_revision", None)
+    job.pop("reply_surface", None)
     if isinstance(reply, str) or isinstance(files, list):
         queue_reply(token, job, items or [], me, directory, reply,
-                    files if isinstance(files, list) else [], revision)
+                    files if isinstance(files, list) else [], revision, surface)
     return {"job": directory.name, "status": result["status"], "url": result.get("url")}
 
 
@@ -531,11 +527,17 @@ def process(state, directory, job, token, me, now, dry_run):
                    finished_at=datetime.fromtimestamp(now, timezone.utc).replace(
                        microsecond=0).isoformat().replace("+00:00", "Z"))
         save_job(directory, job)
+        notify_status(token, job, f"terminal:{terminal}", {
+            "merged": "Draft patch merged. Status checks for this advisory have stopped.",
+            "closed": "Draft patch closed without merging. Status checks for this advisory have stopped.",
+            "advisory_closed": "Advisory published or closed. Status checks for this advisory have stopped.",
+        }[terminal], directory=directory)
         return {"job": directory.name, "status": job["status"]}
     cursor = load_cursor(directory)
+    surface = job.get("reply_surface", "advisory")
     items, error = None, None
     try:
-        items = comments(token, job["repo"], job["ghsa"])
+        items = comments(token, job)
     except urllib.error.HTTPError as exc:
         error = exc.code
         exc.close()
@@ -544,7 +546,7 @@ def process(state, directory, job, token, me, now, dry_run):
     if items is not None:
         retry_reply(token, job, items, me, directory)
     if job.get("pending_publish"):
-        return publish_pending(state, directory, job, token, dry_run, items, me)
+        return publish_pending(state, directory, job, token, dry_run, items, me, surface)
     if job.get("status") == "publishing":
         return {"job": directory.name, "status": "unchanged"}
     if items is None:
@@ -556,6 +558,7 @@ def process(state, directory, job, token, me, now, dry_run):
         return {"job": directory.name, "status": "unchanged"}
     if not unseen:
         return {"job": directory.name, "status": "unchanged"}
+    surface = unseen[-1].get("surface", surface)
     if not settled:
         return {"job": directory.name, "status": "waiting", "comments": len(unseen)}
     agent_dir = find_agent_dir(state, job)
@@ -573,12 +576,16 @@ def process(state, directory, job, token, me, now, dry_run):
         return {"job": directory.name, "status": "missing_key", "model": model}
     if dry_run:
         return {"job": directory.name, "status": "would_revise", "comments": len(unseen)}
+    next_revision = int(cursor.get("revision", 0)) + 1
     previous = job.get("status"), job.get("step")
     published = (previous[0] == "pull_request_opened"
                  or (isinstance(job.get("commit"), str) and isinstance(job.get("url"), str)))
     job.update(status="revising", step="Applying maintainer feedback",
                previous_status=previous[0], previous_step=previous[1])
     save_job(directory, job)
+    notify_status(token, job, f"revision-starting:{next_revision}",
+                  f"Applying feedback from the {'pull request' if surface == 'pr' else 'advisory'}.", items,
+                  directory=directory)
     try:
         files = patch_agent.revise(state, agent_dir, key, model, message(fresh, notes, hints))
     except patch_agent.NeedsReview as exc:
@@ -589,6 +596,9 @@ def process(state, directory, job, token, me, now, dry_run):
         job.update(status="revision_failed", step="The previous proposal was kept.",
                    feedback_error=str(exc)[:500])
         save_job(directory, job)
+        notify_status(token, job, f"revision-failed:{next_revision}",
+                      "Could not apply the latest feedback; the previous proposal was kept.", items,
+                      directory=directory)
         return {"job": directory.name, "status": "revision_failed"}
     except patch_agent.AgentUnavailable as exc:
         job.pop("previous_status", None)
@@ -606,6 +616,9 @@ def process(state, directory, job, token, me, now, dry_run):
         job.update(status="revision_failed", step="The previous proposal was kept.",
                    feedback_error="The revision did not produce a valid proposal.")
         save_job(directory, job)
+        notify_status(token, job, f"revision-failed:{next_revision}",
+                      "Could not apply the latest feedback; the previous proposal was kept.", items,
+                      directory=directory)
         return {"job": directory.name, "status": "revision_failed"}
     except OSError:
         job.pop("previous_status", None)
@@ -620,7 +633,7 @@ def process(state, directory, job, token, me, now, dry_run):
     job.pop("previous_step", None)
     job.update(revision=cursor["revision"], revised_from_comment=max(item["id"] for item in unseen),
                files=sorted(files), reply_text=patch_agent.saved_reply(agent_dir),
-               reply_files=sorted(files), reply_revision=cursor["revision"])
+               reply_files=sorted(files), reply_revision=cursor["revision"], reply_surface=surface)
     job.pop("feedback_error", None)
     # Write the job before the cursor: a crash in between repeats the revision
     # instead of keeping the old proposal while marking the feedback as seen.
@@ -629,13 +642,21 @@ def process(state, directory, job, token, me, now, dry_run):
                    pending_publish=True)
         save_job(directory, job)
         save_cursor(directory, cursor)
-        return publish_pending(state, directory, job, token, dry_run, items, me)
+        result = publish_pending(state, directory, job, token, dry_run, items, me, surface)
+        if result.get("status") == "pull_request_opened" and surface == "pr":
+            notify_status(token, job, f"revision-complete:{cursor['revision']}",
+                          f"Updated the patch from pull request feedback. {job.get('url') or ''}".strip(), items,
+                          directory=directory)
+        return result
     job.update(status="proposal_ready", step="Revised from maintainer feedback")
     save_job(directory, job)
     save_cursor(directory, cursor)
     queue_reply(token, job, items, me, directory, job.get("reply_text"),
-                sorted(files), cursor["revision"])
-    for field in ("reply_text", "reply_files", "reply_revision"):
+                sorted(files), cursor["revision"], surface)
+    if surface == "pr":
+        notify_status(token, job, f"revision-complete:{cursor['revision']}",
+                      "Updated the patch from pull request feedback.", items, directory=directory)
+    for field in ("reply_text", "reply_files", "reply_revision", "reply_surface"):
         job.pop(field, None)
     save_job(directory, job)
     return {"job": directory.name, "status": "revised", "comments": len(unseen), "files": sorted(files)}

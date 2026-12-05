@@ -18,6 +18,7 @@ from urllib.parse import quote, urlencode
 import github_rate
 import model_config
 import patch_agent
+import patch_messages
 import providers
 
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")
@@ -198,6 +199,29 @@ def publish_revision(directory, job, save, token, repo, ghsa, edits):
     return {"status": "pull_request_opened", "url": pull_url(name, existing_pull[0])}
 
 
+def notify_status(token, directory, job, event, text):
+    try:
+        patch_messages.post_status(token, job["repo"], job["ghsa"], event, text,
+                                   api=github, state=directory.parent)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+    except (OSError, ValueError):
+        pass
+
+
+def status_text(result):
+    status = result.get("status")
+    if status == "pull_request_opened" and isinstance(result.get("url"), str):
+        return f"Draft patch opened in the temporary private fork: {result['url']}"
+    if status == "proposal_ready":
+        return "Patch proposal prepared and saved locally."
+    if status == "needs_review":
+        return "Patch preparation paused. The saved work can be resumed after the blocking issue is resolved."
+    if status == "retryable_error":
+        return "Patch preparation hit a temporary error. It will be retried."
+    return None
+
+
 def start_job(directory, token, model, repo, ghsa, publish):
     """Run one patch job under its lock; used by the CLI and automatic discovery."""
     status_file = directory / "job.json"
@@ -217,6 +241,7 @@ def start_job(directory, token, model, repo, ghsa, publish):
 
         try:
             save("preparing", "Checking the advisory")
+            notify_status(token, directory, job, "started", "Preparing a defensive patch proposal for this advisory.")
             result = run(directory, job, save, token, providers.key(model_provider(model)),
                          model, repo, ghsa, publish)
         except patch_agent.NeedsReview as exc:
@@ -229,6 +254,9 @@ def start_job(directory, token, model, repo, ghsa, publish):
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             result = {"status": "retryable_error", "step": "Could not complete the recorded job step."}
         save(**result)
+        text = status_text(result)
+        if text is not None:
+            notify_status(token, directory, job, f"result:{result['status']}", text)
         return result
 
 
