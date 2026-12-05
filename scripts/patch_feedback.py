@@ -126,6 +126,21 @@ def deliver_reply(token, job, items, me, body, marker, surface="advisory", direc
         return False
 
 
+def acknowledge(token, job, surface, revision, directory, items=None):
+    """Quick, idempotent acknowledgement on the channel that asked for changes."""
+    marker = f"<!-- t4p-ack:{revision}:{surface} -->"
+    body = f"Working on it! :)\n\nI'll update the patch and reply here when it's ready.\n\n{marker}"
+    try:
+        return patch_messages.post_comment(
+            token, surface, job, body, api=api,
+            state=directory.parent, event=f"ack:{surface}:{revision}", marker=marker, items=items)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def notify_status(token, job, event, text, items=None, directory=None):
     try:
         patch_messages.post_status(token, job["repo"], job["ghsa"], event, text, api=api,
@@ -583,9 +598,10 @@ def process(state, directory, job, token, me, now, dry_run):
     job.update(status="revising", step="Applying maintainer feedback",
                previous_status=previous[0], previous_step=previous[1])
     save_job(directory, job)
-    notify_status(token, job, f"revision-starting:{next_revision}",
-                  f"Applying feedback from the {'pull request' if surface == 'pr' else 'advisory'}.", items,
-                  directory=directory)
+    acknowledge(token, job, surface, next_revision, directory, items)
+    if surface == "pr":
+        notify_status(token, job, f"revision-starting:{next_revision}",
+                      "Applying feedback from the pull request.", items, directory=directory)
     try:
         files = patch_agent.revise(state, agent_dir, key, model, message(fresh, notes, hints))
     except patch_agent.NeedsReview as exc:

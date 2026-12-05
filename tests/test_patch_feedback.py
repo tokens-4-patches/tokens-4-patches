@@ -164,11 +164,13 @@ class PatchFeedbackTest(unittest.TestCase):
                         commit="d" * 40)
         self.save_job()
         comments = [{**self.comment(8, "Please adjust this on the PR."), "surface": "pr", "channel": "pr"}]
-        with patch.object(patch_feedback, "deliver_reply", return_value=True) as deliver:
+        with patch.object(patch_feedback, "acknowledge", return_value=True) as ack, \
+                patch.object(patch_feedback, "deliver_reply", return_value=True) as deliver:
             result, revise, publish = self.execute(comments)
         self.assertEqual(result[0]["status"], "pull_request_opened")
         self.assertEqual(revise.call_count, 1)
         self.assertEqual(publish.call_count, 1)
+        self.assertEqual(ack.call_args.args[2], "pr")
         self.assertEqual(deliver.call_args.args[6], "pr")
 
     def test_a_pending_publish_retries_without_new_comments(self):

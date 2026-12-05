@@ -241,7 +241,7 @@ def start_job(directory, token, model, repo, ghsa, publish):
 
         try:
             save("preparing", "Checking the advisory")
-            notify_status(token, directory, job, "started", "Preparing a defensive patch proposal for this advisory.")
+            notify_status(token, directory, job, "started", "Working on it! :) Preparing a defensive patch proposal for this advisory.")
             result = run(directory, job, save, token, providers.key(model_provider(model)),
                          model, repo, ghsa, publish)
         except patch_agent.NeedsReview as exc:
