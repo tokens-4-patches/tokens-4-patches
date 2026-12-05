@@ -21,6 +21,14 @@ function columnWidth(column) {
   return typeof width === "number" && Number.isFinite(width) && width > 0 ? width : DEFAULT_COLUMN_WIDTH;
 }
 
+// A column can claim a share of the space left over from fixed columns with
+// width.grow. Weights are relative: grow: 3 takes three times the leftover
+// space of grow: 1. The default width acts as the column's minimum.
+function growWeight(column) {
+  const grow = column.width?.grow;
+  return typeof grow === "number" && Number.isFinite(grow) && grow > 0 ? grow : 0;
+}
+
 // Size one column from the scroll container and the other columns' defaults.
 // The last column reaches the visible edge on first render; Aksel switches a
 // resized column to a fixed width and lets the table overflow when needed.
@@ -38,6 +46,30 @@ export function fitGridColumn(columns, id, reservedWidth = 0) {
 export function fitLastColumn(columns, reservedWidth = 0) {
   const last = columns[columns.length - 1];
   return last ? fitGridColumn(columns, last.id, reservedWidth) : columns;
+}
+
+// Spread the space left over from fixed columns across the growable ones. Every
+// flexible column starts at its default width and receives a share of what is
+// left, so text-heavy columns stay wide while compact ones do not get stretched.
+export function fitGridColumns(columns, reservedWidth = 0) {
+  const growing = columns.filter(column => growWeight(column) > 0);
+  if (!growing.length) return fitLastColumn(columns, reservedWidth);
+
+  const fixedWidth = columns.reduce((sum, column) => sum + (growWeight(column) ? 0 : columnWidth(column)), 0);
+  const minimumWidth = growing.reduce((sum, column) => sum + columnWidth(column), 0);
+  const totalWeight = growing.reduce((sum, column) => sum + growWeight(column), 0);
+  return columns.map(column => {
+    const weight = growWeight(column);
+    if (!weight) return column;
+    const share = weight / totalWeight;
+    const minimum = columnWidth(column);
+    // minimum + (available - minimumWidth) * share, kept as a CSS expression so
+    // the column adjusts with the viewport instead of at mount time.
+    const offset = (minimum - minimumWidth * share) / 16;
+    const shift = `${offset < 0 ? "-" : "+"} ${Math.abs(offset)}rem`;
+    const width = `max(${minimum / 16}rem, calc((100cqi - ${(fixedWidth + reservedWidth + 1) / 16}rem) * ${share} ${shift}))`;
+    return { ...column, width: { ...column.width, defaultValue: width } };
+  });
 }
 
 // DataGrid exposes sort controls but intentionally leaves sorting to the app.
@@ -58,7 +90,7 @@ export function FilterableGrid({ label, query, onQueryChange, filters, tableProp
   const filterLabel = `Filter ${label.toLowerCase()}`;
   const sizedColumns = tableProps.layout === "auto"
     ? columns
-    : fitLastColumn(columns, tableProps.detailsPanel ? EXPANSION_CELL_WIDTH : 0);
+    : fitGridColumns(columns, tableProps.detailsPanel ? EXPANSION_CELL_WIDTH : 0);
   return <DataGrid {...gridProps} columns={sizedColumns} className={`data-grid ${className}`.trim()}>
     <div className="toolbar">
       <Search className="search" size="small" variant="simple" label={filterLabel} hideLabel

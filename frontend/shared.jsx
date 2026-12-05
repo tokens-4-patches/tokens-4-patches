@@ -59,6 +59,17 @@ function timestampDate(value) {
 export function timestampText(value, options = {}) {
   const date = timestampDate(value);
   if (Number.isNaN(date.getTime())) return String(value ?? "");
+  if (options.compact) {
+    // Same-year timestamps omit the year to keep table columns narrow; the
+    // full ISO instant stays available in the title attribute.
+    return date.toLocaleString(undefined, {
+      year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
   return date.toLocaleString(undefined, {
     dateStyle: options.dateStyle || "medium",
     timeStyle: options.timeStyle || "short",

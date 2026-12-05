@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ActionMenu, Accordion, Alert, BodyShort, Button, Dialog, Heading, Link, Pagination, Select, Switch, TextField } from '@navikt/ds-react';
+import { ActionMenu, Accordion, Alert, BodyShort, Button, Dialog, Heading, Link, Pagination, ProgressBar, Select, Switch, TextField } from '@navikt/ds-react';
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
 import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
@@ -253,12 +253,12 @@ function Records({ data, busy, change, request, message }) {
     if (await change('/api/targets', {repo, action: 'delete'}, result => deletionSummary(repo, result))) closeDelete();
   }
   const columns = findingsPage ? [
-    {id: 'title', header: 'Finding', isRowHeader: true, width: {defaultValue: 360}, bodyCell: r => <span className="cell-stack"><strong>{r.title}</strong><small>{r.id}</small></span>},
-    {id: 'repo', header: 'Project', width: {defaultValue: 220}},
-    {id: 'state', header: 'Status', width: {defaultValue: 130}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
-    {id: 'review', header: 'Review', width: {defaultValue: 140}, bodyCell: r => <StatusTag value={r.review} label={reviewNames[r.review] || r.review}/>},
-    {id: 'created_at', header: 'Created', align: 'right', width: {defaultValue: 160},
-      bodyCell: r => r.created_at ? <Timestamp value={r.created_at}/> : 'Unknown'},
+    {id: 'title', header: 'Finding', isRowHeader: true, width: {defaultValue: 340, grow: 3}, bodyCell: r => <span className="cell-stack"><strong>{r.title}</strong><small>{r.id}</small></span>},
+    {id: 'repo', header: 'Project', width: {defaultValue: 220, grow: 1}},
+    {id: 'state', header: 'Status', width: {defaultValue: 108, autoResizeOnce: true, resizeMin: 92, resizeMax: 150}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
+    {id: 'review', header: 'Review', width: {defaultValue: 116, autoResizeOnce: true, resizeMin: 88, resizeMax: 160}, bodyCell: r => <StatusTag value={r.review} label={reviewNames[r.review] || r.review}/>},
+    {id: 'created_at', header: 'Created', align: 'right', width: {defaultValue: 116, autoResizeOnce: true, resizeMin: 92, resizeMax: 168},
+      bodyCell: r => r.created_at ? <Timestamp value={r.created_at} compact/> : 'Unknown'},
   ] : [
     {id: 'repo', header: 'Project', isRowHeader: true, width: {defaultValue: 280}, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
     {id: 'visibility', header: 'Public listing', width: {defaultValue: 190}, bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'
@@ -338,6 +338,43 @@ function Records({ data, busy, change, request, message }) {
   </Panel>;
 }
 
+const rateNames = {core: 'REST core', search: 'Search', code_search: 'Code search', graphql: 'GraphQL'};
+const rateOrder = ['core', 'search', 'code_search', 'graphql'];
+
+function rateRow(name, item) {
+  const limit = Number(item?.limit) || 0;
+  const used = Number.isFinite(item?.used) ? item.used : Math.max(0, limit - (Number(item?.remaining) || 0));
+  const remaining = Number.isFinite(item?.remaining) ? item.remaining : Math.max(0, limit - used);
+  const percent = limit ? Math.min(100, (used / limit) * 100) : 0;
+  const tone = percent >= 90 ? 'danger' : percent >= 70 ? 'warning' : 'info';
+  const period = item?.period_seconds === 60 ? 'minute' : 'hour';
+  return <div className="github-rate-limit" key={name}>
+    <div className="rate-limit-heading">
+      <strong>{rateNames[name] || name}</strong>
+      <span>{used.toLocaleString()} / {limit.toLocaleString()} used this {period}</span>
+    </div>
+    <ProgressBar size="small" value={used} valueMax={limit} data-color={tone} aria-label={`${rateNames[name] || name} rate limit`}/>
+    <BodyShort size="small" className="muted">
+      {remaining.toLocaleString()} remaining{item?.reset ? <> · resets <Timestamp value={item.reset * 1000}/></> : null}
+    </BodyShort>
+  </div>;
+}
+
+function GithubRateLimit({ data }) {
+  const resources = data?.resources && typeof data.resources === 'object' ? data.resources : {};
+  const names = rateOrder.filter(name => resources[name]);
+  if (!names.length) {
+    return <Panel title="GitHub API rate limit" description="Live values appear after the worker makes a GitHub request.">
+      <BodyShort size="small" className="muted">{data?.source === 'unavailable' ? 'No rate-limit data yet. Save a GitHub token and let the worker make one request.' : 'No rate-limit data recorded yet.'}</BodyShort>
+    </Panel>;
+  }
+  const live = data.source === 'live';
+  return <Panel title="GitHub API rate limit" description={live ? 'Current values reported by GitHub. Response headers win when they disagree.' : 'Estimated from this worker’s own requests until GitHub can be reached.'}>
+    <div className="rate-limit-list">{names.map(name => rateRow(name, resources[name]))}</div>
+    {data.error && <BodyShort size="small" role="status">{data.error}</BodyShort>}
+  </Panel>;
+}
+
 function GithubSettings({ saved, preview, change, busy }) {
   const [value, setValue] = useState('');
   async function save(event) {
@@ -396,7 +433,7 @@ function Desk() {
       action={data && <div className="table-actions"><Button variant="secondary" loading={busy} onClick={() => refresh()}>Refresh</Button><Button variant="tertiary" disabled={busy} onClick={lock}>Lock</Button></div>}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <Accordion className="settings-accordion">
+      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <GithubRateLimit data={data.github_rate}/>}{!findingsPage && <Accordion className="settings-accordion">
         <Accordion.Item>
           <Accordion.Header>Settings</Accordion.Header>
           <Accordion.Content>
