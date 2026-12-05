@@ -68,6 +68,11 @@ class PatchDiscoveryTest(unittest.TestCase):
         eligible.assert_not_called()
         start.assert_not_called()
 
+    def test_a_missing_target_list_is_an_error(self):
+        (self.root / "config/repos.txt").unlink()
+        with self.assertRaisesRegex(ValueError, "T4P_DATA_ROOT"):
+            patch_discovery.run_once(self.state, self.root, token="token")
+
     def test_an_existing_job_is_left_alone(self):
         directory = patch_discovery.job_directory(self.state, self.repo, self.ghsa)
         directory.mkdir()

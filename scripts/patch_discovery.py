@@ -135,6 +135,9 @@ def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bo
         raise ValueError("limit must be a positive integer")
     state = state.resolve()
     data_root = data_root.resolve()
+    config = data_root / "config/repos.txt"
+    if not config.is_file():
+        raise ValueError(f"target list not found at {config}; check T4P_DATA_ROOT for this service")
     github_rate.configure(state)
     lock_path = state / "patch-discovery.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

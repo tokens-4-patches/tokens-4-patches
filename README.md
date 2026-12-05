@@ -58,7 +58,7 @@ Use `t4p deploy --follow-logs` on the server, then try the dashboard action in a
 | Private patch status and operator guide | `t4p dashboard --brand 'Security Desk'` | `http://127.0.0.1:8765/` |
 | Continuous scanner | `t4p scan` | No listener |
 
-For a remote host, tunnel the private views over SSH, for example `ssh -N -L 8765:127.0.0.1:8765 user@host`, then open `http://127.0.0.1:8765/`. `T4P_DATA_ROOT` points a view at an existing deployment's data. A new installation has no projects, findings or saved jobs.
+For a remote host, tunnel the private views over SSH, for example `ssh -N -L 8765:127.0.0.1:8765 user@host`, then open `http://127.0.0.1:8765/`. `T4P_DATA_ROOT` points a view at an existing deployment's data. A new installation has no projects, findings or saved jobs. When services use a non-default data root, apply the same `T4P_DATA_ROOT` systemd drop-in to the scanner, patch watcher and patch discovery services; otherwise the timer workers read the default state directory.
 
 New targets start private; **Public listing** shows a target on the public status page. Removing a target keeps its records, while **Delete permanently** (offered only on a removed target) erases them from the host. **Run now** queues one target even while automatic cycles are paused. **Model providers**, **Scanner stages**, **Patch settings** and **GitHub access** live under **Settings**.
 
