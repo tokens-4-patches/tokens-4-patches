@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BodyShort, Button, Heading, Link, Pagination, Select, TextField } from '@navikt/ds-react';
 import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
+import { StageCards } from './stages';
 
 const findingsPage = location.pathname !== '/';
 const title = findingsPage ? 'Findings' : 'Admin dashboard';
@@ -85,6 +86,7 @@ function ProjectSettings({ row, data, busy, change, close }) {
   useEffect(() => {dialog.current.showModal();}, []);
   return <dialog ref={dialog} onClose={close} aria-labelledby="override-heading" className="project-dialog"><div className="stack">
     <Heading id="override-heading" level="2" size="medium">Overrides for {row.repo}</Heading>
+    <StageCards profile={data.stages} repo={row.repo} change={change} busy={busy}/>
     <ModelForm repo={row.repo} saved={row.model} inherited={data.default_model} busy={busy} change={async (...args) => {const ok = await change(...args); if (ok) close(); else setFailed(true); return ok;}}/>
     {failed && <BodyShort role="alert">Override not saved. Check the model ID and try again.</BodyShort>}
     <div><Button variant="secondary" onClick={close}>Close</Button></div>
@@ -193,7 +195,7 @@ function Desk() {
       action={data && <div className="table-actions"><Button variant="secondary" loading={busy} onClick={() => refresh()}>Refresh</Button><Button variant="tertiary" disabled={busy} onClick={lock}>Lock</Button></div>}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <><Records data={data} change={refresh} request={request} busy={busy}/>{!findingsPage && <><Panel title="Patch settings"><ModelForm saved={data.default_model} busy={busy} change={refresh}/><ModelCatalog request={request}/></Panel>
+      : <><Records data={data} change={refresh} request={request} busy={busy}/>{!findingsPage && <><Panel title="Scanner stages"><ModelCatalog request={request}/><StageCards profile={data.stages} busy={busy} change={refresh}/></Panel><Panel title="Patch settings"><ModelForm saved={data.default_model} busy={busy} change={refresh}/></Panel>
         <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/></>}</>}
   </Shell>;
 }

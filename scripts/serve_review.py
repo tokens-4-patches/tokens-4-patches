@@ -19,6 +19,7 @@ from review_records import inventory, set_decision
 from target_visibility import change_pool, set_public
 from repo_config import parse
 import review_submission
+import report_stages
 
 
 ASSETS = Path(__file__).resolve().parents[1] / 'review'
@@ -140,7 +141,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
             if data_root is None:
                 return self.respond(501, b'This summary is read-only.', 'text/plain')
             submissions = {'/api/submission/preview', '/api/submission/send', '/api/submission/reconcile'}
-            if self.path not in submissions and self.path not in ('/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model'):
+            if self.path not in submissions and self.path not in ('/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model', '/api/report-stages'):
                 return self.respond(404, b'Page not found.', 'text/plain')
             if not self.authorized():
                 return
@@ -156,7 +157,9 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     except review_submission.ReviewError as exc:
                         return self.respond(409, str(exc).encode(), 'text/plain')
                     return self.respond(200, json.dumps(result).encode(), 'application/json')
-                if self.path == '/api/github-token':
+                if self.path == '/api/report-stages':
+                    report_stages.set_setting(config.parent, body['repo'], body['field'], body['value'])
+                elif self.path == '/api/github-token':
                     github_credential.store(body['token'])
                 elif self.path == '/api/targets':
                     change_pool(config, body['repo'], body['action'])
@@ -192,6 +195,10 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     return
                 try:
                     records = inventory(data_root, db_path, jobs)
+                    try:
+                        records['stages'] = report_stages.profile(data_root / 'config')
+                    except (ValueError, OSError):
+                        records['stages'] = None
                     records['github_token_preview'] = github_credential.preview()
                     records['github_token_saved'] = records['github_token_preview'] is not None
                     payload = json.dumps(records).encode()
