@@ -63,7 +63,7 @@ function NextScan({ cycle, loading, loaded }) {
 function ScanSchedule({ cycle, running, loading, loaded, stale }) {
   return <div className="scan-overview">
     <div className="scan-activity">
-      <section>
+      <section aria-live="polite">
         <Heading level="2" size="medium">{stale ? "Running at last update" : "Running now"}</Heading>
         {running.length ? <ul className="scan-list" role="list">{running.map(repo => <li key={repo}>{stale ? repo : <Working>{repo}</Working>}</li>)}</ul>
           : <BodyShort className="muted">{loaded ? "No public projects running." : loading ? <Working>Checking activity</Working> : "Activity unavailable."}</BodyShort>}
@@ -81,6 +81,7 @@ function StatusPage() {
   const [failures, setFailures] = useState(0);
   const [query, setQuery] = useState("");
   const [sortOrder, setSortOrder] = useState([{ columnId: "position", direction: "asc" }]);
+  const live = data?.cycle?.status === "running" || (Array.isArray(data?.running) && data.running.length > 0);
   useEffect(() => {
     let active = true;
     async function refresh() {
@@ -93,9 +94,9 @@ function StatusPage() {
       } catch (err) { console.error("status refresh failed", err); if (active) setFailures(n => n + 1); }
     }
     refresh();
-    const timer = setInterval(refresh, 15000);
+    const timer = setInterval(refresh, live ? 5000 : 15000);
     return () => { active = false; clearInterval(timer); };
-  }, []);
+  }, [live]);
   const poolAvailable = Array.isArray(data?.pool), spendAvailable = Array.isArray(data?.spend_usd);
   const pool = new Set(poolAvailable ? data.pool.filter(repo => typeof repo === "string") : []);
   const running = (data?.running || []).filter(repo => pool.has(repo));

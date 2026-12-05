@@ -194,9 +194,6 @@ function UsageDialog({ close }) {
           <BodyShort size="small" className="muted">Z.AI Coding Plan usage is estimated from token counts at rough API list prices; OpenRouter uses its recorded cost.</BodyShort>
         </>}
       </Dialog.Body>
-      <Dialog.Footer>
-        <Dialog.CloseTrigger><Button variant="secondary">Close</Button></Dialog.CloseTrigger>
-      </Dialog.Footer>
     </Dialog.Popup>
   </Dialog>;
 }

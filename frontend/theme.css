@@ -45,6 +45,8 @@ body { margin: 0; }
 .run-timeline li { padding-inline-start: var(--ax-space-4); }
 .run-timeline li > span { display: block; }
 .run-timeline li > small { color: var(--ax-text-neutral-subtle); }
+.run-timeline li.is-current > small { color: var(--ax-text-neutral); }
+.run-timeline li.is-current .spinner { display: inline-block; width: .8em; height: .8em; margin-inline-end: .35em; vertical-align: -.08em; }
 .stage-card { padding-block-start: .875rem; border-block-start: 1px solid var(--ax-border-neutral-subtle); }
 .site-nav a[aria-current="page"] { border-color: #17493e; color: var(--ax-text-neutral); font-weight: 600; }
 .main-content { width: 100%; max-width: var(--content-width); margin-inline: auto; padding: var(--ax-space-48) var(--page-gutter) var(--ax-space-64); }

@@ -208,7 +208,6 @@ function ProjectSettings({ row, data, busy, change, close }) {
         <ModelForm repo={row.repo} saved={row.model} inherited={data.default_model} busy={busy} change={async (...args) => {const ok = await change(...args); if (ok) close(); else setFailed(true); return ok;}}/>
         {failed && <BodyShort role="alert">Override not saved. Check the model ID and try again.</BodyShort>}
       </div></Dialog.Body>
-      <Dialog.Footer><Dialog.CloseTrigger><Button variant="secondary">Close</Button></Dialog.CloseTrigger></Dialog.Footer>
     </Dialog.Popup>
   </Dialog>;
 }
@@ -236,8 +235,9 @@ function Activity({ row, queued }) {
   return 'Idle';
 }
 
-function RunDetails({ row, busy, change, close }) {
+function RunDetails({ row, queued, busy, change, close }) {
   const run = row.run;
+  const latest = run?.history?.length ? run.history.length - 1 : -1;
   async function resume() {
     const start = resumePoint(run);
     if (window.confirm(`Resume ${row.repo} from ${start}? The scanner continues with the phases saved for this target.`)
@@ -247,9 +247,10 @@ function RunDetails({ row, busy, change, close }) {
     <Dialog.Popup width="large">
       <Dialog.Header>
         <Dialog.Title>Run activity for {row.repo}</Dialog.Title>
-        <Dialog.Description>{row.running ? 'This run is active now.' : 'This run is not currently active.'}</Dialog.Description>
+        <Dialog.Description>{row.running ? 'This run is active now.' : queued ? 'Waiting for the scanner to pick it up.' : 'This run is not currently active.'}</Dialog.Description>
       </Dialog.Header>
-      <Dialog.Body><div className="stack">
+      <Dialog.Body><div className="stack" aria-live="polite">
+        {queued && !run && <BodyShort><span className="working"><span className="spinner" aria-hidden="true"/>Waiting in the scanner queue</span></BodyShort>}
         {run?.started_at && <BodyShort size="small" className="muted">Started <Timestamp value={run.started_at}/></BodyShort>}
         {run ? <>
           <dl className="record-fields">
@@ -262,17 +263,18 @@ function RunDetails({ row, busy, change, close }) {
             {run.ts && <div><dt>Updated</dt><dd><Timestamp value={run.ts}/></dd></div>}
           </dl>
           <Heading level="3" size="small">Stage history</Heading>
-          <ol className="run-timeline">{run.history.map((event, index) => <li key={`${event.ts || ''}:${index}`}>
+          <ol className="run-timeline">{run.history.map((event, index) => <li key={`${event.ts || ''}:${index}`}
+            className={index === latest && run.state === 'running' ? 'is-current' : undefined}>
             <span>{stageName(event.phase)}</span>
-            <small>{runStateNames[event.state] || event.state}{event.ts ? <> · <Timestamp value={event.ts}/></> : ''}</small>
+            <small>{index === latest && run.state === 'running' && <span className="spinner" aria-hidden="true"/>}
+              {runStateNames[event.state] || event.state}{event.ts ? <> · <Timestamp value={event.ts}/></> : ''}</small>
           </li>)}</ol>
         </> : <BodyShort>No scan stage has been recorded for this target yet. Start it with Run now, or wait for the scanner.</BodyShort>}
       </div></Dialog.Body>
-      <Dialog.Footer>
-        <Dialog.CloseTrigger><Button variant="secondary">Close</Button></Dialog.CloseTrigger>
-        {run?.state === 'interrupted' && <Button loading={busy} disabled={busy} onClick={resume}>
-          {run.phase ? `Resume from phase ${run.phase}` : 'Resume interrupted run'}</Button>}
-      </Dialog.Footer>
+      {run?.state === 'interrupted' && <Dialog.Footer>
+        <Button loading={busy} disabled={busy} onClick={resume}>
+          {run.phase ? `Resume from phase ${run.phase}` : 'Resume interrupted run'}</Button>
+      </Dialog.Footer>}
     </Dialog.Popup>
   </Dialog>;
 }
@@ -391,7 +393,7 @@ function Records({ data, busy, change, request, message }) {
       <TextField className="grow" label="Add a target" placeholder="owner/repository" description="Enter a repository or GitHub URL. New targets start private; restored targets keep their visibility." value={target} onChange={e => setTarget(e.target.value)} required/>
       <Button type="submit" disabled={busy || !target.trim()}>Add target</Button></form>}
     {edited && <ProjectSettings row={edited} data={data} busy={busy} change={change} close={() => setEditing(null)}/>}
-    {inspected && <RunDetails row={inspected} busy={busy} change={change} close={() => setInspecting(null)}/>}
+    {inspected && <RunDetails row={inspected} queued={data.queued?.includes(inspected.repo)} busy={busy} change={change} close={() => setInspecting(null)}/>}
     {removedRow && <Dialog open onOpenChange={open => {if (!open) closeDelete();}}>
       <Dialog.Popup>
         <Dialog.Header><Dialog.Title>Permanently delete {removedRow.repo}?</Dialog.Title></Dialog.Header>
@@ -408,7 +410,6 @@ function Records({ data, busy, change, request, message }) {
         </div></Dialog.Body>
         <Dialog.Footer>
           <Button variant="danger" disabled={busy} onClick={() => deleteTarget(removedRow.repo)}>Delete permanently</Button>
-          <Dialog.CloseTrigger><Button variant="secondary">Cancel</Button></Dialog.CloseTrigger>
         </Dialog.Footer>
       </Dialog.Popup>
     </Dialog>}
@@ -484,7 +485,7 @@ function Desk() {
     const timer = setInterval(async () => {
       try {setData(await request('/api/inventory'));}
       catch (error) {setMessage({error: true, text: error.message});}
-    }, 5000);
+    }, 3000);
     return () => clearInterval(timer);
   }, [data, busy]);
   function unlock(event) {
