@@ -228,6 +228,18 @@ def _sent(state, key, job, surface, event, body):
     _mark(state, key, body, surface, event, _job_key(job), "sent", 200)
 
 
+def _post_graphql_comment(token, repo, number, body, api):
+    pull = api(token, f"/repos/{repo}/pulls/{number}")
+    subject = pull.get("node_id") if isinstance(pull, dict) else None
+    if not isinstance(subject, str) or not subject:
+        raise ValueError("GitHub did not return the pull request node ID.")
+    query = ("mutation($subjectId:ID!,$body:String!){"
+             " addComment(input:{subjectId:$subjectId,body:$body}){ commentEdge { node { id } } } }")
+    data = api(token, "/graphql", {"query": query, "variables": {"subjectId": subject, "body": body}})
+    if not isinstance(data, dict) or data.get("errors"):
+        raise ValueError("GitHub did not accept the pull request comment.")
+
+
 def post_comment(token, surface, job, body, api=None, *, state=None, event="comment", marker=None, items=None):
     api = api or github_rate.api_json
     key = _key(job, surface, event)
@@ -241,15 +253,21 @@ def post_comment(token, surface, job, body, api=None, *, state=None, event="comm
             return False
         if decision == "sent":
             return True
-    if surface == "pr":
-        number, fork = pull_number(job), job.get("fork")
-        if number is None or not isinstance(fork, dict) or not isinstance(fork.get("name"), str):
-            return False
-        path = f"/repos/{fork['name']}/issues/{number}/comments"
-    else:
-        path = f"/repos/{job['repo']}/security-advisories/{job['ghsa']}/comments"
     try:
-        api(token, path, {"body": body})
+        if surface == "pr":
+            number, fork = pull_number(job), job.get("fork")
+            if number is None or not isinstance(fork, dict) or not isinstance(fork.get("name"), str):
+                return False
+            repo = fork["name"]
+            try:
+                api(token, f"/repos/{repo}/issues/{number}/comments", {"body": body})
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                exc.close()
+                _post_graphql_comment(token, repo, number, body, api)
+        else:
+            api(token, f"/repos/{job['repo']}/security-advisories/{job['ghsa']}/comments", {"body": body})
     except Exception as exc:
         if state is not None:
             _failed(state, key, job, surface, event, body,

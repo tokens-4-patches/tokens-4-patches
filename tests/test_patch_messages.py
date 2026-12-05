@@ -130,6 +130,26 @@ class PatchMessagesTest(unittest.TestCase):
             "token", "pr", job, "Updated.", api=api, state=self.state, event="reply:pr:1"))
         self.assertEqual(len([call for call in calls if call[1] is not None]), 1)
 
+    def test_pr_replies_use_graphql_when_issues_are_disabled(self):
+        calls = []
+        job = {"repo": self.repo, "ghsa": self.ghsa,
+               "fork": {"name": "owner/project-ghsa"},
+               "url": "https://github.com/owner/project-ghsa/pull/1"}
+
+        def api(token, path, payload=None):
+            calls.append((path, payload))
+            if path.startswith("/repos/owner/project-ghsa/issues/") and payload is not None:
+                raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+            if path == "/repos/owner/project-ghsa/pulls/1":
+                return {"node_id": "PR_node"}
+            if path == "/graphql" and payload is not None:
+                return {"data": {"addComment": {"commentEdge": {"node": {"id": "C_1"}}}}}
+            return {}
+
+        self.assertTrue(patch_messages.post_comment(
+            "token", "pr", job, "Updated.", api=api, state=self.state, event="reply:pr:1"))
+        self.assertTrue(any(path == "/graphql" for path, _ in calls))
+
     def test_message_log_is_private_sqlite_state(self):
         calls = []
 
