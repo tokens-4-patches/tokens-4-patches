@@ -76,12 +76,11 @@ def terminal_state(token, job):
             pull = api(token, f"/repos/{quote(job['fork']['name'], safe='/')}/pulls/{number}")
         except urllib.error.HTTPError as exc:
             exc.close()
-            return None
         except (OSError, ValueError):
-            return None
-        if isinstance(pull, dict) and pull.get("state") == "closed":
-            return "merged" if pull.get("merged") is True else "closed"
-        return None
+            pass
+        else:
+            if isinstance(pull, dict) and pull.get("state") == "closed":
+                return "merged" if pull.get("merged") is True else "closed"
     try:
         advisory = api(token, f"/repos/{quote(job['repo'], safe='/')}/security-advisories/"
                               f"{quote(job['ghsa'], safe='')}")
@@ -112,13 +111,13 @@ def reply_body(reply, files, url, revision):
     return "\n\n".join(parts)
 
 
-def deliver_reply(token, job, items, me, body, marker, surface="advisory", directory=None):
+def deliver_reply(token, job, items, me, body, marker, surface="advisory", directory=None, reply_to=None):
     event = f"reply:{surface}:{job.get('reply_revision', job.get('revision', ''))}"
     try:
         return patch_messages.post_comment(
             token, surface, job, body, api=api,
             state=directory.parent if directory is not None else None,
-            event=event, marker=marker, items=items)
+            event=event, marker=marker, items=items, reply_to=reply_to)
     except patch_messages.SurfaceUnavailable:
         if surface != "pr":
             return False
@@ -139,14 +138,15 @@ def deliver_reply(token, job, items, me, body, marker, surface="advisory", direc
         return False
 
 
-def acknowledge(token, job, surface, revision, directory, items=None):
+def acknowledge(token, job, surface, revision, directory, items=None, reply_to=None):
     """Quick, idempotent acknowledgement on the channel that asked for changes."""
     marker = f"<!-- t4p-ack:{revision}:{surface} -->"
     body = f"Working on it! :)\n\nI'll update the patch and reply here when it's ready.\n\n{marker}"
     try:
         return patch_messages.post_comment(
             token, surface, job, body, api=api,
-            state=directory.parent, event=f"ack:{surface}:{revision}", marker=marker, items=items)
+            state=directory.parent, event=f"ack:{surface}:{revision}", marker=marker, items=items,
+            reply_to=reply_to)
     except patch_messages.SurfaceUnavailable:
         if surface != "pr":
             return False
@@ -210,6 +210,9 @@ def stack(items):
         entry = {"id": item["id"], "author": item["author"],
                  "surface": item.get("surface", "advisory"), "channel": item.get("channel", "advisory"),
                  "created_at": item["created_at"], "updated_at": item["updated_at"], "body": body}
+        for key in ("path", "line", "start_line", "side", "reply_to"):
+            if key in item:
+                entry[key] = item[key]
         size = len(json.dumps(entry, ensure_ascii=False).encode("utf-8"))
         if result and total + size > MAX_TOTAL:
             break
@@ -487,18 +490,20 @@ def save_closure(directory, job):
 def retry_reply(token, job, items, me, directory):
     body, marker = job.get("pending_reply"), job.get("pending_reply_marker")
     surface = job.get("pending_reply_surface", "advisory")
+    reply_to = job.get("pending_reply_to")
     if not isinstance(body, str) or not isinstance(marker, str):
         return
-    if deliver_reply(token, job, items or [], me, body, marker, surface, directory):
+    if deliver_reply(token, job, items or [], me, body, marker, surface, directory, reply_to):
         for field in ("pending_reply", "pending_reply_marker", "pending_reply_surface",
-                      "reply_attempts", "reply_error"):
+                      "pending_reply_to", "reply_attempts", "reply_error"):
             job.pop(field, None)
         save_job(directory, job)
         return
     attempts = job.get("reply_attempts") if type(job.get("reply_attempts")) is int else 0
     attempts += 1
     if attempts >= 3:
-        for field in ("pending_reply", "pending_reply_marker", "pending_reply_surface", "reply_attempts"):
+        for field in ("pending_reply", "pending_reply_marker", "pending_reply_surface",
+                      "pending_reply_to", "reply_attempts"):
             job.pop(field, None)
         job["reply_error"] = f"The {surface} reply could not be posted."
     else:
@@ -506,15 +511,17 @@ def retry_reply(token, job, items, me, directory):
     save_job(directory, job)
 
 
-def queue_reply(token, job, items, me, directory, reply, files, revision, surface="advisory"):
+def queue_reply(token, job, items, me, directory, reply, files, revision, surface="advisory", reply_to=None):
     job["pending_reply"] = reply_body(reply, files, job.get("url"), revision)
     job["pending_reply_marker"] = reply_marker(revision)
     job["pending_reply_surface"] = surface
+    job["pending_reply_to"] = reply_to
     job["reply_attempts"] = 0
     retry_reply(token, job, items, me, directory)
 
 
-def publish_pending(state, directory, job, token, dry_run, items=None, me=None, surface="advisory"):
+def publish_pending(state, directory, job, token, dry_run, items=None, me=None, surface="advisory",
+                    reply_to=None):
     if dry_run:
         return {"job": directory.name, "status": "would_publish"}
     agent_dir = find_agent_dir(state, job, directory)
@@ -549,9 +556,10 @@ def publish_pending(state, directory, job, token, dry_run, items=None, me=None, 
         return {"job": directory.name, "status": "revision_failed"}
     reply, files, revision = job.pop("reply_text", None), job.pop("reply_files", None), job.pop("reply_revision", None)
     job.pop("reply_surface", None)
+    job.pop("reply_to", None)
     if isinstance(reply, str) or isinstance(files, list):
         queue_reply(token, job, items or [], me, directory, reply,
-                    files if isinstance(files, list) else [], revision, surface)
+                    files if isinstance(files, list) else [], revision, surface, reply_to)
     return {"job": directory.name, "status": result["status"], "url": result.get("url")}
 
 
@@ -583,6 +591,7 @@ def process(state, directory, job, token, me, now, dry_run):
         return {"job": directory.name, "status": job["status"]}
     cursor = load_cursor(directory)
     surface = job.get("reply_surface", "advisory")
+    reply_to = job.get("reply_to")
     items, error = None, None
     try:
         items = comments(token, job)
@@ -594,7 +603,7 @@ def process(state, directory, job, token, me, now, dry_run):
     if items is not None:
         retry_reply(token, job, items, me, directory)
     if job.get("pending_publish"):
-        return publish_pending(state, directory, job, token, dry_run, items, me, surface)
+        return publish_pending(state, directory, job, token, dry_run, items, me, surface, reply_to)
     if job.get("status") == "publishing":
         return {"job": directory.name, "status": "unchanged"}
     if items is None:
@@ -607,6 +616,7 @@ def process(state, directory, job, token, me, now, dry_run):
     if not unseen:
         return {"job": directory.name, "status": "unchanged"}
     surface = unseen[-1].get("surface", surface)
+    reply_to = unseen[-1].get("reply_to") or reply_to
     if not settled:
         return {"job": directory.name, "status": "waiting", "comments": len(unseen)}
     agent_dir = find_agent_dir(state, job, directory)
@@ -631,7 +641,7 @@ def process(state, directory, job, token, me, now, dry_run):
     job.update(status="revising", step="Applying maintainer feedback",
                previous_status=previous[0], previous_step=previous[1])
     save_job(directory, job)
-    acknowledge(token, job, surface, next_revision, directory, items)
+    acknowledge(token, job, surface, next_revision, directory, items, reply_to)
     if surface == "pr":
         notify_status(token, job, f"revision-starting:{next_revision}",
                       "Applying feedback from the pull request.", items, directory=directory)
@@ -682,7 +692,8 @@ def process(state, directory, job, token, me, now, dry_run):
     job.pop("previous_step", None)
     job.update(revision=cursor["revision"], revised_from_comment=max(item["id"] for item in unseen),
                files=sorted(files), reply_text=patch_agent.saved_reply(agent_dir),
-               reply_files=sorted(files), reply_revision=cursor["revision"], reply_surface=surface)
+               reply_files=sorted(files), reply_revision=cursor["revision"], reply_surface=surface,
+               reply_to=reply_to)
     job.pop("feedback_error", None)
     # Write the job before the cursor: a crash in between repeats the revision
     # instead of keeping the old proposal while marking the feedback as seen.
@@ -691,7 +702,7 @@ def process(state, directory, job, token, me, now, dry_run):
                    pending_publish=True)
         save_job(directory, job)
         save_cursor(directory, cursor)
-        result = publish_pending(state, directory, job, token, dry_run, items, me, surface)
+        result = publish_pending(state, directory, job, token, dry_run, items, me, surface, reply_to)
         if result.get("status") == "pull_request_opened" and surface == "pr":
             notify_status(token, job, f"revision-complete:{cursor['revision']}",
                           f"Updated the patch from pull request feedback. {job.get('url') or ''}".strip(), items,
@@ -702,12 +713,12 @@ def process(state, directory, job, token, me, now, dry_run):
     save_job(directory, job)
     save_cursor(directory, cursor)
     queue_reply(token, job, items, me, directory, job.get("reply_text"),
-                sorted(files), cursor["revision"], surface)
+                sorted(files), cursor["revision"], surface, reply_to)
     if surface == "pr":
         notify_status(token, job, f"revision-complete:{cursor['revision']}",
                       "Updated the patch from pull request feedback." if files
                       else "Answered the pull request feedback.", items, directory=directory)
-    for field in ("reply_text", "reply_files", "reply_revision", "reply_surface"):
+    for field in ("reply_text", "reply_files", "reply_revision", "reply_surface", "reply_to"):
         job.pop(field, None)
     save_job(directory, job)
     return {"job": directory.name, "status": "revised", "comments": len(unseen), "files": sorted(files)}

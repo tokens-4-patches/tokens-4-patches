@@ -71,8 +71,14 @@ def _comment(item, surface, channel):
             or not isinstance(author, str) or not author
             or not isinstance(created, str) or not isinstance(updated, str)):
         return None
-    return {"id": number, "surface": surface, "channel": channel, "author": author,
-            "created_at": created, "updated_at": updated, "body": body}
+    saved = {"id": number, "surface": surface, "channel": channel, "author": author,
+             "created_at": created, "updated_at": updated, "body": body}
+    for key in ("in_reply_to_id", "pull_request_review_id", "path", "line", "start_line", "side"):
+        if key in item and isinstance(item[key], (int, str)):
+            saved[key] = item[key]
+    if channel == "pr_review_comment":
+        saved["reply_to"] = item.get("in_reply_to_id") or number
+    return saved
 
 
 def advisory_comments(token, repo, ghsa, api=None):
@@ -261,7 +267,8 @@ def _post_graphql_comment(token, repo, number, body, api):
         raise ValueError("GitHub did not accept the pull request comment.")
 
 
-def post_comment(token, surface, job, body, api=None, *, state=None, event="comment", marker=None, items=None):
+def post_comment(token, surface, job, body, api=None, *, state=None, event="comment", marker=None,
+                 items=None, reply_to=None):
     api = api or github_rate.api_json
     key = _key(job, surface, event)
     if state is not None and marker and items is not None and any(
@@ -280,16 +287,27 @@ def post_comment(token, surface, job, body, api=None, *, state=None, event="comm
             if number is None or not isinstance(fork, dict) or not isinstance(fork.get("name"), str):
                 return False
             repo = fork["name"]
-            try:
-                api(token, f"/repos/{repo}/issues/{number}/comments", {"body": body})
-            except urllib.error.HTTPError as exc:
-                if exc.code != 404:
-                    raise
-                exc.close()
+            posted = False
+            if isinstance(reply_to, int) and reply_to > 0:
                 try:
-                    _post_graphql_comment(token, repo, number, body, api)
-                except (SurfaceUnavailable, ValueError, KeyError, TypeError):
-                    _post_review_comment(token, repo, number, body, api)
+                    api(token, f"/repos/{repo}/pulls/{number}/comments",
+                        {"body": body, "in_reply_to": reply_to})
+                    posted = True
+                except urllib.error.HTTPError as exc:
+                    if exc.code not in (403, 404):
+                        raise
+                    exc.close()
+            if not posted:
+                try:
+                    api(token, f"/repos/{repo}/issues/{number}/comments", {"body": body})
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 404:
+                        raise
+                    exc.close()
+                    try:
+                        _post_graphql_comment(token, repo, number, body, api)
+                    except (SurfaceUnavailable, ValueError, KeyError, TypeError):
+                        _post_review_comment(token, repo, number, body, api)
         else:
             api(token, f"/repos/{job['repo']}/security-advisories/{job['ghsa']}/comments", {"body": body})
     except Exception as exc:

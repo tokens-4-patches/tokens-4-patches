@@ -227,6 +227,26 @@ class PatchFeedbackTest(unittest.TestCase):
         job = json.loads((self.directory / "job.json").read_text())
         self.assertIn("finished_at", job)
 
+    def test_a_closed_advisory_stops_even_with_an_open_pr(self):
+        self.job.update(status="pull_request_opened",
+                        url="https://github.com/owner/project-ghsa-2345-6789-cfgh/pull/1",
+                        commit="d" * 40)
+        self.save_job()
+
+        def api(token, path, payload=None):
+            if path.endswith("/pulls/1"):
+                return {"state": "open", "merged": False}
+            return {"state": "closed"}
+
+        with (patch.object(patch_feedback.github_credential, "worker_token", return_value="token"),
+              patch.object(patch_feedback.github_rate, "snapshot", return_value={"resources": {}}),
+              patch.object(patch_feedback, "me_login", return_value="tokens-4-patches"),
+              patch.object(patch_feedback, "api", side_effect=api),
+              patch.object(patch_feedback, "comments") as comments):
+            result = patch_feedback.run_once(self.state)
+        self.assertEqual(result[0]["status"], "advisory_closed")
+        comments.assert_not_called()
+
     def test_a_closed_advisory_stops_a_prepublish_job(self):
         with (patch.object(patch_feedback.github_credential, "worker_token", return_value="token"),
               patch.object(patch_feedback.github_rate, "snapshot", return_value={"resources": {}}),

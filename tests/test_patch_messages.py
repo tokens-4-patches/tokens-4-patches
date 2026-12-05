@@ -173,6 +173,43 @@ class PatchMessagesTest(unittest.TestCase):
             "token", "pr", job, "Updated.", api=api, state=self.state, event="reply:pr:2"))
         self.assertTrue(any(path.endswith("/reviews") for path, _ in calls))
 
+    def test_an_inline_review_comment_gets_a_threaded_reply(self):
+        calls = []
+        job = {"repo": self.repo, "ghsa": self.ghsa,
+               "fork": {"name": "owner/project-ghsa"},
+               "url": "https://github.com/owner/project-ghsa/pull/1"}
+
+        def api(token, path, payload=None):
+            calls.append((path, payload))
+            return {}
+
+        self.assertTrue(patch_messages.post_comment(
+            "token", "pr", job, "Explained.", api=api, state=self.state,
+            event="reply:pr:3", reply_to=4812048373))
+        self.assertEqual(calls[0][0], "/repos/owner/project-ghsa/pulls/1/comments")
+        self.assertEqual(calls[0][1]["in_reply_to"], 4812048373)
+
+    def test_inline_review_comments_carry_their_thread_target(self):
+        job = {"repo": self.repo, "ghsa": self.ghsa,
+               "fork": {"name": "owner/project-ghsa"},
+               "url": "https://github.com/owner/project-ghsa/pull/1"}
+
+        def api(token, path, payload=None):
+            if path.startswith("/repos/owner/project-ghsa/issues/"):
+                raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+            if path.startswith("/repos/owner/project-ghsa/pulls/1/comments"):
+                return [{"id": 7, "in_reply_to_id": 5, "body": "line note",
+                         "path": "src/app.py", "line": 12,
+                         "user": {"login": "maintainer"},
+                         "created_at": "2026-01-01T00:00:00Z",
+                         "updated_at": "2026-01-01T00:00:00Z"}]
+            return []
+
+        found = patch_messages.pull_request_comments("token", job, api=api)
+        self.assertEqual(found[0]["channel"], "pr_review_comment")
+        self.assertEqual(found[0]["reply_to"], 5)
+        self.assertEqual(found[0]["path"], "src/app.py")
+
     def test_message_log_is_private_sqlite_state(self):
         calls = []
 

@@ -47,6 +47,10 @@ class FindingsReviewTest(unittest.TestCase):
         broken = jobs / ('b' * 64)
         broken.mkdir()
         (broken / 'job.json').write_text(json.dumps({'repo': 'owner/project', 'ghsa': 'bad', 'status': 'revising'}))
+        merged = jobs / ('c' * 64)
+        merged.mkdir()
+        (merged / 'job.json').write_text(json.dumps({
+            'repo': 'owner/project', 'ghsa': 'GHSA-2345-6789-cfgh', 'status': 'pull_request_merged'}))
         result = patch_jobs(jobs)
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]['status'], 'revising')

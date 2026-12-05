@@ -229,7 +229,7 @@ def api_json(token: str, path: str, payload=None, *, state: Path | None = None,
         record(exc.headers, state=state, resource=resource)
         exc.close()
         raise
-    return json.loads(body)
+    return json.loads(body) if body.strip() else None
 
 
 def repo_json(token: str, repo: str, endpoint: str, payload=None, *, state: Path | None = None,

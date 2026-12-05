@@ -80,8 +80,11 @@ def read_counts(path):
     return counts
 
 
+PATCH_ACTIVE_STATUSES = PATCH_STATUSES - {"pull_request_merged", "pull_request_closed", "advisory_closed"}
+
+
 def patch_jobs(directory, limit=50):
-    """Recent private patch jobs for the admin dashboard."""
+    """Recent private patch jobs the worker is still preparing or watching."""
     if directory is None:
         return []
     jobs = []
@@ -103,7 +106,7 @@ def patch_jobs(directory, limit=50):
             job = json.loads(raw)
             status = job.get("status") if isinstance(job, dict) else None
             repo, ghsa = job.get("repo"), job.get("ghsa")
-            if (not isinstance(status, str) or status not in PATCH_STATUSES
+            if (not isinstance(status, str) or status not in PATCH_ACTIVE_STATUSES
                     or not repository(repo) or not isinstance(ghsa, str) or not GHSA.fullmatch(ghsa)):
                 continue
             item = {"job": entry.name, "repo": repo, "ghsa": ghsa, "status": status,
