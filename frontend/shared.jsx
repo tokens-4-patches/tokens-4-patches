@@ -82,7 +82,7 @@ export function Timestamp({ value, children, className = "", ...options }) {
     return <span className={className}>{children ?? String(value ?? "")}</span>;
   }
   const iso = date.toISOString();
-  return <time className={`timestamp ${className}`.trim()} dateTime={iso} title={iso}>
+  return <time className={`timestamp ${className}`.trim()} dateTime={iso} title={iso} style={{ fontVariantNumeric: "tabular-nums" }}>
     {children ?? timestampText(date, options)}
   </time>;
 }

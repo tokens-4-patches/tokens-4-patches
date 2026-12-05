@@ -254,10 +254,10 @@ function Records({ data, busy, change, request, message }) {
   }
   const columns = findingsPage ? [
     {id: 'title', header: 'Finding', isRowHeader: true, width: {defaultValue: 340, grow: 3}, bodyCell: r => <span className="cell-stack"><strong>{r.title}</strong><small>{r.id}</small></span>},
-    {id: 'repo', header: 'Project', width: {defaultValue: 220, grow: 1}},
-    {id: 'state', header: 'Status', width: {defaultValue: 108, autoResizeOnce: true, resizeMin: 92, resizeMax: 150}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
-    {id: 'review', header: 'Review', width: {defaultValue: 116, autoResizeOnce: true, resizeMin: 88, resizeMax: 160}, bodyCell: r => <StatusTag value={r.review} label={reviewNames[r.review] || r.review}/>},
-    {id: 'created_at', header: 'Created', align: 'right', width: {defaultValue: 116, autoResizeOnce: true, resizeMin: 92, resizeMax: 168},
+    {id: 'repo', header: 'Project', width: {defaultValue: 240, grow: 1}},
+    {id: 'state', header: 'Status', width: {defaultValue: 128, autoResizeOnce: true, resizeMin: 96, resizeMax: 160}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
+    {id: 'review', header: 'Review', width: {defaultValue: 136, autoResizeOnce: true, resizeMin: 96, resizeMax: 170}, bodyCell: r => <StatusTag value={r.review} label={reviewNames[r.review] || r.review}/>},
+    {id: 'created_at', header: 'Created', align: 'right', width: {defaultValue: 144, autoResizeOnce: true, resizeMin: 104, resizeMax: 184},
       bodyCell: r => r.created_at ? <Timestamp value={r.created_at} compact/> : 'Unknown'},
   ] : [
     {id: 'repo', header: 'Project', isRowHeader: true, width: {defaultValue: 280}, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
