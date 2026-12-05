@@ -7,6 +7,8 @@ same helper when an operator resumes an interrupted run by hand.
 from __future__ import annotations
 
 import argparse
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import repo_config
@@ -14,6 +16,26 @@ import run_status
 import scan_config
 import scan_request
 import schedule_config
+
+
+def _moment(value):
+    try:
+        parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _last_completed_cycle(root):
+    """The end time of the last completed automatic cycle, if one is recorded."""
+    try:
+        info = json.loads((root / 'state/loop.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    value = info.get('last_run') if isinstance(info, dict) else None
+    return value if type(value) is int and value > 0 else None
 
 
 def interrupted(data_root):
@@ -30,9 +52,16 @@ def interrupted(data_root):
     overrides = scan_config.load(config / 'scan-overrides.json')
     progress = run_status.progress(root / 'runs')
     by_name = {name.casefold(): name for name in pool}
+    last_cycle = _last_completed_cycle(root)
     for repo, run in sorted(progress.items()):
         if run.get('state') != 'interrupted':
             continue
+        # A later completed cycle superseded anything interrupted before it.
+        # Older runs stay available through the explicit Resume action.
+        if last_cycle is not None:
+            interrupted_at = _moment(run.get('ts'))
+            if interrupted_at is None or interrupted_at <= last_cycle:
+                continue
         matching = by_name.get(repo.casefold())
         phase = str(run.get('phase', ''))
         if matching is None or (phase and phase not in schedule_config.VALID_PHASES):
