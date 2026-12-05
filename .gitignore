@@ -25,23 +25,8 @@
 id_rsa
 id_ed25519
 
-# Runtime configuration and its atomic-write scratch files
-/config/repos.txt
-/config/repos.txt.*
-/config/openrouter.key.*
-/config/openrouter.model
-/config/openrouter.model.*
-/config/model.txt
-/config/model.txt.*
-/config/github.token.*
-/config/schedule.json
-/config/schedule.json.*
-/config/scan-overrides.json
-/config/scan-overrides.json.*
-/config/scan-overrides.lock
-/config/target-visibility.json
-/config/target-visibility.lock
-/config/.target-visibility-*
+# Runtime configuration: repositories, schedules, model overrides and tokens
+/config/
 
 # Local databases, dependencies, and caches
 *.sqlite
