@@ -6,8 +6,10 @@ import tempfile
 import threading
 import unittest
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from serve_review import make_server
@@ -146,6 +148,17 @@ class FindingsReviewTest(unittest.TestCase):
 
         def post(path, **body):
             return self.request('POST', path, headers, json.dumps(body))[0]
+        self.assertEqual(inventory()['stages']['service'], 'unavailable')
+        self.assertIn('docker', inventory()['stages'])
+        self.assertEqual(inventory()['stages']['run'], {'enabled': False, 'interval_minutes': 360})
+        self.assertEqual(post('/api/report-stages', repo=None, field='phase_enabled', value={'phase': '5', 'enabled': True}), 200)
+        self.assertEqual(inventory()['stages']['phases'], ['1', '2', '3', '4', '5'])
+        self.assertEqual(post('/api/report-stages', repo=None, field='phase_enabled', value={'phase': '5', 'enabled': 'maybe'}), 409)
+        self.assertEqual(post('/api/report-stages', repo=None, field='enabled', value=True), 200)
+        self.assertEqual(post('/api/report-stages', repo=None, field='interval_minutes', value=1440), 200)
+        self.assertEqual(inventory()['stages']['run'], {'enabled': True, 'interval_minutes': 1440})
+        self.assertEqual(post('/api/report-stages', repo='owner/project', field='phase_model', value={'phase': '2', 'model': 'vendor/x'}), 200)
+        self.assertEqual(inventory()['stages']['targets']['owner/project']['models'], {'2': 'vendor/x'})
         config = root / 'config/repos.txt'
         self.assertEqual(post('/api/targets', repo='https://github.com/acme/new.git', action='add'), 200)
         self.assertEqual(post('/api/targets', repo='Acme/New', action='add'), 200)
@@ -187,6 +200,71 @@ class FindingsReviewTest(unittest.TestCase):
             handle('reconcile', advisory='GHSA-2345-6789-cfgh')
             with self.assertRaises(review_submission.ReviewError):
                 handle('preview')
+
+    def test_automatic_submission_previews_then_sends_on_the_reviewed_path(self):
+        root = self.db.parent
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('example/project\nother/project\nthird/project\n')
+        for repo, work, fid in (('example/project', 'project', 'CC-01'), ('other/project', 'other', 'CC-02'),
+                                ('third/project', 'third', 'CC-03'), ('unlisted/project', 'unlisted', 'CC-04')):
+            finding = root / 'runs' / work / 'itemdb/findings/CONFIRMED' / f'{fid}-test.md'
+            finding.parent.mkdir(parents=True)
+            (root / 'runs' / work / 'meta.json').write_text(json.dumps({'repo': repo}))
+            evidence = root / 'runs' / work / 'itemdb/evidence' / fid / 'check.txt'
+            evidence.parent.mkdir(parents=True)
+            evidence.write_text('fixture')
+            finding.write_text(f'---\nid: {fid}\nstatus: CONFIRMED\nconfidence: CONFIRMED\ntitle: Test record\n---\n## Summary\nTest summary\n')
+        automatic = review_submission.automatic
+        empty = {'previewed': [], 'submitted': [], 'failed': [], 'uncertain': []}
+        self.assertEqual(automatic(root, self.db, 'report', 1, dry_run=True), {**empty, 'previewed': ['example/project#CC-01']})
+        preview = json.loads((root / 'state/advisories/example-project--CC-01.json').read_text())
+        digest = review_submission.handle(root, self.db, 'preview', dict(repo='example/project', id='CC-01', mode='report'))['digest']
+        self.assertEqual((preview['digest'], preview['mode']), (digest, 'report'))
+        self.assertEqual(preview['payload']['description'], '## Summary\nTest summary')
+        self.assertEqual(automatic(root, self.db, 'report', 5, dry_run=True)['previewed'],
+                         ['example/project#CC-01', 'other/project#CC-02', 'third/project#CC-03'])
+        overrides = root / 'config/scan-overrides.json'
+        overrides.write_text(json.dumps({'targets': {'other/project': {'exclude_from_auto_submit': True}}}))
+        self.assertEqual(automatic(root, self.db, 'report', 5, dry_run=True)['previewed'],
+                         ['example/project#CC-01', 'third/project#CC-03'])
+        overrides.write_text('broken')
+        with self.assertRaises(review_submission.ReviewError):
+            automatic(root, self.db, 'report', 5, dry_run=True)
+        overrides.unlink()
+        for mode, limit in (('report', 0), ('report', 11), ('report', True), ('bogus', 1)):
+            with self.subTest(mode=mode, limit=limit), self.assertRaises(review_submission.ReviewError):
+                automatic(root, self.db, mode, limit)
+        with patch.object(github_credential, 'worker_token', return_value='fixture'), \
+                patch.object(review_submission, 'github', return_value={'ghsa_id': 'GHSA-2345-6789-cfgh'}) as send:
+            self.assertEqual(automatic(root, self.db, 'report', 5)['submitted'], ['example/project#CC-01', 'other/project#CC-02', 'third/project#CC-03'])
+            self.assertEqual(send.call_count, 3)
+            self.assertEqual(automatic(root, self.db, 'report', 5), empty)
+            self.assertEqual(send.call_count, 3)
+        # Without a token the step stops before anything is reserved.
+        (root / 'config/repos.txt').write_text('example/project\nother/project\nthird/project\nunlisted/project\n')
+        with patch.object(github_credential, 'worker_token', return_value=''), patch.object(review_submission, 'github') as send:
+            with self.assertRaisesRegex(review_submission.ReviewError, 'GitHub token'):
+                automatic(root, self.db, 'advisory', 5)
+            send.assert_not_called()
+        # A rejected send waits before it is retried, and an irrelevant finding is never sent.
+        rejected = HTTPError('https://api.github.com', 422, 'Rejected', {}, None)
+        with patch.object(github_credential, 'worker_token', return_value='fixture'), \
+                patch.object(review_submission, 'github', side_effect=rejected) as send:
+            self.assertEqual(automatic(root, self.db, 'advisory', 5)['failed'], ['unlisted/project#CC-04'])
+            self.assertEqual(automatic(root, self.db, 'advisory', 5), empty)
+            self.assertEqual(send.call_count, 1)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            entry = json.loads(db.execute("SELECT data FROM submissions WHERE finding_key='unlisted/project#CC-04'").fetchone()[0])
+            entry['at'] = (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()
+            db.execute("UPDATE submissions SET data=? WHERE finding_key='unlisted/project#CC-04'", (json.dumps(entry),))
+        with patch.object(github_credential, 'worker_token', return_value='fixture'), \
+                patch.object(review_submission, 'github', side_effect=rejected) as send:
+            self.assertEqual(automatic(root, self.db, 'advisory', 5)['failed'], ['unlisted/project#CC-04'])
+            self.assertEqual(send.call_count, 1)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS reviews (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)')
+            db.execute('INSERT INTO reviews VALUES (?, ?)', ('unlisted/project#CC-04', '{"status":"irrelevant"}'))
+        self.assertEqual(automatic(root, self.db, 'advisory', 5), empty)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Continuous scanner. Reads config/schedule.json every few seconds, runs every
+# target with the configured phases, then prepares or sends eligible reports.
+# Started by systemd as tokens-4-patches-scan.service, or in the foreground
+# with `t4p scan`. It idles while schedule.enabled is false.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/scan_lib.sh"
+
+require_tools python3 flock
+POLL_SECONDS="${T4P_POLL_SECONDS:-10}"
+RETRY_SECONDS="${T4P_RETRY_SECONDS:-600}"
+
+STATE="$ROOT/state"
+SCHEDULE="$ROOT/config/schedule.json"
+mkdir -p "$STATE"
+
+# One loop at a time. The lock is released automatically on exit or crash.
+exec 9>"$STATE/loop.lock"
+if ! flock -n 9; then
+  log "another scanner loop is already running; exiting"
+  exit 1
+fi
+if [[ -n "${NOTIFY_SOCKET:-}" ]]; then systemd-notify --ready; fi
+
+stop=0
+trap 'stop=1; log "stop requested"' TERM INT
+
+last_run=0
+last_exit=0
+next_run=0
+last_enabled=""
+last_interval=""
+
+load_cfg() {
+  local cfg
+  if ! cfg="$(python3 "$APP/scripts/schedule_config.py" --config "$SCHEDULE" sh 2>/dev/null)"; then
+    warn "cannot read $SCHEDULE"
+    return 1
+  fi
+  eval "$cfg"
+}
+
+write_state() {
+  local status="$1" rc="${2:-0}" enabled_json
+  [[ "$enabled" == true ]] && enabled_json=true || enabled_json=false
+  printf '{"ts":"%s","status":"%s","last_exit":%s,"last_run":%s,"next_run":%s,"interval_minutes":%s,"phases":"%s","jobs":%s,"enabled":%s}\n' \
+    "$(date -u +%FT%TZ)" "$status" "$rc" "$last_run" "$next_run" "$interval_minutes" "$phases" "$jobs" "$enabled_json" \
+    > "$STATE/loop.json.tmp"
+  mv -f "$STATE/loop.json.tmp" "$STATE/loop.json"
+}
+
+submit_step() {
+  local args=(--data-root "$ROOT" --mode "$advisory_mode" --limit "$max_advisories_per_cycle") mode=live
+  if [[ "$advisory_dry_run" == true ]]; then args+=(--dry-run); mode=preview; fi
+  log "submission step ($mode, at most $max_advisories_per_cycle)"
+  python3 "$APP/scripts/review_submission.py" "${args[@]}"
+}
+
+run_cycle() {
+  local rc=0
+  log "cycle start: phases='$phases' jobs=$jobs"
+  mkdir -p "$STATE"
+  printf '[]\n' > "$STATE/cycle-queue.json.tmp"
+  mv -f "$STATE/cycle-queue.json.tmp" "$STATE/cycle-queue.json"
+  next_run=$(( $(date +%s) + interval_minutes * 60 ))
+  write_state running 0
+
+  rc=0
+  ( cd "$ROOT" && JOBS="$jobs" T4P_CYCLE_QUEUE_FILE="$STATE/cycle-queue.json" "$APP/scripts/scan_cycle.sh" "$phases" ) || rc=$?
+  last_exit=$rc
+  if (( rc == UNAVAILABLE )); then
+    warn "the cycle could not start: a required tool, Docker or the API key is unavailable"
+  elif (( rc != 0 )); then
+    warn "scanner cycle exited $rc (continuing)"
+  fi
+  if [[ "$submit_advisories" == true ]]; then
+    submit_step || warn "submission step failed (continuing)"
+  fi
+
+  last_run=$(date +%s)
+  if (( rc == UNAVAILABLE )); then next_run=$(( last_run + RETRY_SECONDS )); else next_run=$(( last_run + interval_minutes * 60 )); fi
+  write_state done "$rc"
+  log "cycle done (exit $rc); next run at $(date -u -d "@$next_run" +%Y-%m-%dT%H:%M:%SZ)"
+}
+
+# Pick up where the last loop left off across service restarts.
+if [[ -r "$STATE/loop.json" ]]; then
+  previous="$(python3 -c '
+import json, sys
+try:
+    saved = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    saved = {}
+saved = saved if isinstance(saved, dict) else {}
+run, code = saved.get("last_run", 0), saved.get("last_exit", 0)
+print(run if type(run) is int and run >= 0 else 0, code if type(code) is int else 0)
+' "$STATE/loop.json" 2>/dev/null || echo '0 0')"
+  read -r last_run last_exit <<< "$previous"
+fi
+
+log "scanner loop started (pid $$); schedule=$SCHEDULE"
+
+while (( stop == 0 )); do
+  if ! load_cfg; then
+    sleep "$POLL_SECONDS" || true
+    continue
+  fi
+
+  if [[ "$last_interval" != "$interval_minutes" ]]; then
+    log "interval: ${interval_minutes}m, phases: '$phases', jobs: $jobs"
+    last_interval="$interval_minutes"
+  fi
+
+  if [[ "$enabled" != true ]]; then
+    if [[ "$last_enabled" != false ]]; then
+      log "scanner paused; enable it in the private dashboard"
+      next_run=0
+      write_state disabled 0
+      last_enabled=false
+    fi
+    sleep "$POLL_SECONDS" || true
+    continue
+  fi
+
+  if [[ "$last_enabled" != true ]]; then
+    log "scanner enabled"
+    last_enabled=true
+  fi
+
+  current="$(date +%s)"
+  if (( last_run == 0 )); then
+    if [[ "$run_on_start" == true ]]; then
+      run_cycle
+      continue
+    fi
+    last_run="$current"
+  fi
+
+  # A cycle that could not start spent nothing and is retried sooner.
+  limit=$(( interval_minutes * 60 ))
+  if (( last_exit == UNAVAILABLE )); then limit=$RETRY_SECONDS; fi
+  if (( current - last_run >= limit )); then
+    run_cycle
+  else
+    next_run=$(( last_run + limit ))
+    write_state waiting "$last_exit"
+  fi
+
+  sleep "$POLL_SECONDS" || true
+done
+
+log "scanner loop stopped"

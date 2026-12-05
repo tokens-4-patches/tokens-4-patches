@@ -1,20 +1,27 @@
 """Operator-reviewed private GitHub submissions; a durable reservation prevents duplicate sends."""
+import argparse
 import fcntl
 import hashlib
 import json
 import sqlite3
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.error import HTTPError
 
 import github_credential
+import scan_config
 from remediate import GHSA, github, repository
 from repo_config import parse
 from review_records import ledger, saved_findings
+from target_visibility import atomic_text
 
 
 class ReviewError(ValueError):
     pass
+
+
+RETRY_AFTER = timedelta(hours=6)
 
 
 def prepare(root, conn, repo, fid, mode):
@@ -105,3 +112,75 @@ def handle(root, db, action, body):
             with conn:
                 put(conn, key, entry)
             return {'status': entry['status'], 'code': entry.get('code')}
+
+
+def pending_retry(entry, now):
+    """A definite rejection is not retried for six hours; it may need an operator's attention."""
+    if entry.get('status') != 'failed':
+        return False
+    try:
+        return now - datetime.fromisoformat(str(entry.get('at', '')).replace('Z', '+00:00')) < RETRY_AFTER
+    except (TypeError, ValueError):
+        return False
+
+
+def automatic(root, db, mode, limit, dry_run=False):
+    """Run the post-cycle submission step on the reviewed path.
+
+    Preview mode saves what an operator would see before sending. Live mode
+    sends that same content through the same reservation as the dashboard.
+    """
+    if mode not in ('report', 'advisory') or type(limit) is not int or not 1 <= limit <= 10:
+        raise ReviewError('Invalid automatic submission settings.')
+    try:
+        pool = parse((root / 'config/repos.txt').read_text(encoding='utf-8'))
+        targets = scan_config.load(scan_config.default_path(root / 'config/repos.txt'))['targets']
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ReviewError('The target list or scan overrides could not be read; nothing was prepared.') from exc
+    excluded = {repo for repo, item in targets.items() if item.get('exclude_from_auto_submit')}
+    with store(db) as conn:
+        previous = ledger(conn, 'submissions')
+    result = {'previewed': [], 'submitted': [], 'failed': [], 'uncertain': []}
+    previews = root / 'state/advisories'
+    now = datetime.now(timezone.utc)
+    attempts = 0
+    for row in sorted(saved_findings(root), key=lambda row: (row['repo'], row['id'])):
+        repo, fid = row['repo'], row['id']
+        key = f'{repo}#{fid}'
+        if (repo not in pool or repo in excluded or not row['verified'] or attempts >= limit
+                or pending_retry(previous.get(key, {}), now)):
+            continue
+        try:
+            preview = handle(root, db, 'preview', {'repo': repo, 'id': fid, 'mode': mode})
+        except ReviewError:
+            continue
+        attempts += 1
+        if dry_run:
+            previews.mkdir(parents=True, exist_ok=True)
+            record = {'repo': repo, 'finding': fid, 'mode': mode, **preview}
+            atomic_text(previews / f"{repo.replace('/', '-')}--{fid}.json", json.dumps(record, indent=2, sort_keys=True) + '\n')
+            result['previewed'].append(key)
+            continue
+        outcome = handle(root, db, 'send', {'repo': repo, 'id': fid, 'mode': mode, 'digest': preview['digest']})
+        result[outcome['status']].append(key)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Prepare or send eligible findings for one scanner cycle.')
+    parser.add_argument('--data-root', type=Path, required=True)
+    parser.add_argument('--db', type=Path, help='findings database (defaults to the data root)')
+    parser.add_argument('--mode', choices=('report', 'advisory'), default='report')
+    parser.add_argument('--limit', type=int, default=1)
+    parser.add_argument('--dry-run', action='store_true')
+    args = parser.parse_args()
+    root = args.data_root.resolve()
+    try:
+        result = automatic(root, (args.db or root / 'state/findings.sqlite3').resolve(), args.mode, args.limit, args.dry_run)
+    except (ReviewError, OSError, sqlite3.Error) as exc:
+        parser.exit(2, f'Automatic submission did not run: {exc}\n')
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == '__main__':
+    main()

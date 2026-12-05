@@ -16,6 +16,7 @@ import github_credential
 import model_config
 
 from review_records import inventory, set_decision
+from serve_status import public_cycle
 from target_visibility import change_pool, set_public
 from repo_config import parse
 import review_submission
@@ -23,6 +24,7 @@ import report_stages
 
 
 ASSETS = Path(__file__).resolve().parents[1] / 'review'
+DOCKER_SOCKET = '/var/run/docker.sock'
 SECTIONS = {
     'reviews': ('Review decisions', {'irrelevant': 'Irrelevant'}),
     'submissions': ('Submissions', {
@@ -196,9 +198,15 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 try:
                     records = inventory(data_root, db_path, jobs)
                     try:
-                        records['stages'] = report_stages.profile(data_root / 'config')
+                        stages = report_stages.profile(data_root / 'config')
                     except (ValueError, OSError):
-                        records['stages'] = None
+                        stages = None
+                    if stages is not None:
+                        # The scheduler runs in this same service session, so its
+                        # view of the Docker socket matches what this process has.
+                        stages['service'] = public_cycle(data_root / 'state', None)['status']
+                        stages['docker'] = os.access(DOCKER_SOCKET, os.R_OK | os.W_OK)
+                    records['stages'] = stages
                     records['github_token_preview'] = github_credential.preview()
                     records['github_token_saved'] = records['github_token_preview'] is not None
                     payload = json.dumps(records).encode()

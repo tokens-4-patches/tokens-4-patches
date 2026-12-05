@@ -1,0 +1,15 @@
+[Unit]
+Description=tokens-4-patches continuous scanner
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/tokens-4-patches/t4p scan
+Restart=on-failure
+RestartSec=30
+KillSignal=SIGTERM
+TimeoutStopSec=60
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

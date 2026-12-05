@@ -1,0 +1,229 @@
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+MAKE = '''#!/bin/sh
+set -e
+printf '%s\\t%s\\n' "${CODECOME_MODEL:-}" "$*" >> "$MAKE_LOG"
+for target in "$@"; do
+  if [ "$target" = init ]; then
+    mkdir -p .venv/bin .tools/codeql/linux64/current
+    printf '#!/bin/sh\\n' > .venv/bin/python3
+    chmod +x .venv/bin/python3
+    printf '#!/bin/sh\\n' > .tools/codeql/linux64/current/codeql
+    chmod +x .tools/codeql/linux64/current/codeql
+  fi
+done
+'''
+UNSET = ('OPENCODE_V1_BIN', 'CODECOME_MODEL', 'CODECOME_URL', 'T4P_SCAN_CONFIG_FILE', 'T4P_USE_TARGET_PHASES', 'JOBS',
+         'PHASES', 'T4P_CYCLE_QUEUE_FILE', 'NOTIFY_SOCKET')
+
+
+def git(*args):
+    subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'init.defaultBranch=main',
+                   *args], check=True, capture_output=True)
+
+
+def commits(*args):
+    work = Path(args[0])
+    git('-C', str(work), 'add', '.')
+    git('-C', str(work), 'commit', '-m', 'fixture')
+    git('-C', str(work), 'push', args[1], 'HEAD')
+
+
+class ScanRunnerTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.root = self.home / 'data'
+        self.root.mkdir()
+        (self.root / 'config').mkdir()
+        bin_dir = self.home / 'bin'
+        bin_dir.mkdir()
+        self.log = self.home / 'make.log'
+        (bin_dir / 'make').write_text(MAKE)
+        (bin_dir / 'docker').write_text('#!/bin/sh\nexit "${FAKE_DOCKER_EXIT:-0}"\n')
+        for name in ('make', 'docker'):
+            (bin_dir / name).chmod(0o755)
+        # A harness checkout whose origin, like the target repositories, is local.
+        upstream = self.home / 'codecome-upstream'
+        git('init', '--bare', str(upstream))
+        seed = self.home / 'codecome-seed'
+        git('init', str(seed))
+        (seed / 'opencode.json').write_text('{"model": "openrouter/vendor/x"}\n')
+        (seed / 'Makefile').write_text('all:\n\t@true\n')
+        (seed / '.opencode/agents').mkdir(parents=True)
+        (seed / '.opencode/agents/exploiter.md').write_text('fixture\n')
+        commits(str(seed), str(upstream))
+        git('clone', '--quiet', str(upstream), str(self.home / 'codecome'))
+        self.github = self.home / 'github'
+        for slug in ('acme/web', 'acme/api'):
+            repo = self.github / f'{slug}.git'
+            repo.parent.mkdir(parents=True, exist_ok=True)
+            git('init', '--bare', str(repo))
+            work = self.home / 'seed' / slug.replace('/', '-')
+            git('init', str(work))
+            (work / 'README.md').write_text(f'# {slug}\n')
+            commits(str(work), str(repo))
+
+    def env(self, **extra):
+        values = {**os.environ, 'HOME': str(self.home), 'T4P_DATA_ROOT': str(self.root), 'CODECOME_DIR': str(self.home / 'codecome'),
+                  'T4P_GITHUB_URL': str(self.github), 'PATH': f'{self.home / "bin"}:{os.environ["PATH"]}',
+                  'MAKE_LOG': str(self.log), 'OPENROUTER_API_KEY': 'fixture-key'}
+        for name in UNSET:
+            values.pop(name, None)
+        return {**values, **extra}
+
+    def run_script(self, script, *args, **extra):
+        return subprocess.run(['bash', str(SCRIPTS / script), *args], env=self.env(**extra), capture_output=True,
+                              text=True, timeout=90)
+
+    def targets(self):
+        return [line.split('\t')[1] for line in self.log.read_text().splitlines()]
+
+    def wait_for(self, condition, timeout=20):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if condition():
+                    return
+            except (OSError, ValueError, KeyError):
+                pass
+            time.sleep(0.1)
+        self.fail('the scheduler did not reach the expected state in time')
+
+    def state(self):
+        return json.loads((self.root / 'state/loop.json').read_text())
+
+    def test_prepare_only_builds_a_workspace_without_running_a_phase(self):
+        result = self.run_script('scan_target.sh', 'acme/web', '1 3', '--prepare-only')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        work = self.root / 'runs/acme-web'
+        self.assertEqual((work / 'src/README.md').read_text(), '# acme/web\n')
+        self.assertEqual(json.loads((work / 'meta.json').read_text())['repo'], 'acme/web')
+        self.assertTrue((work / 'Makefile').is_file() and (work / '.opencode/agents/exploiter.md').is_file())
+        self.assertFalse((work / 'itemdb').exists())
+        self.assertEqual(self.targets(), ['init'])
+        self.assertIn('no phase was run', result.stderr)
+        self.assertIn('"state":"running"', (work / 'events.jsonl').read_text())
+        self.assertTrue((self.root / 'state/opencode-configs').is_dir())
+
+    def test_saved_selection_and_models_reach_the_phases(self):
+        (self.root / 'config/scan-overrides.json').write_text(json.dumps(
+            {'global_phase_models': {'1': 'vendor/global'},
+             'targets': {'acme/web': {'phases': '2 6', 'phase_models': {'2': 'openrouter/vendor/target'}}}}))
+        result = self.run_script('scan_target.sh', 'acme/web', '1', T4P_USE_TARGET_PHASES='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [line.split('\t') for line in self.log.read_text().splitlines()]
+        self.assertEqual(calls[1:], [['openrouter/vendor/target', 'phase-2'],
+                                     ['openrouter/deepseek/deepseek-v4.1-flash-1017', 'phase-6']])
+        # An explicit request keeps its phases and still takes the saved models.
+        self.log.write_text('')
+        result = self.run_script('scan_target.sh', 'acme/web', '1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line.split('\t') for line in self.log.read_text().splitlines()], [['openrouter/vendor/global', 'phase-1']])
+
+    def test_unavailable_prerequisites_stop_before_any_phase(self):
+        result = self.run_script('scan_target.sh', 'acme/web', '1', OPENROUTER_API_KEY='')
+        self.assertEqual(result.returncode, 78)
+        self.assertIn('OPENROUTER_API_KEY', result.stderr)
+        result = self.run_script('scan_target.sh', 'acme/web', '1', FAKE_DOCKER_EXIT='1')
+        self.assertEqual(result.returncode, 78)
+        self.assertIn('docker_access.sh', result.stderr)
+        self.assertEqual(self.targets(), ['init'])
+
+    def test_one_writer_per_workspace_and_invalid_input_fails_closed(self):
+        work = self.root / 'runs/acme-web'
+        work.mkdir(parents=True)
+        with (work / '.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = self.run_script('scan_target.sh', 'acme/web', '1', '--prepare-only')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('already active', result.stderr)
+        result = self.run_script('scan_target.sh', '../etc', '1', '--prepare-only')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('owner/name', result.stderr)
+        (self.root / 'config/scan-overrides.json').write_text('broken')
+        result = self.run_script('scan_target.sh', 'acme/web', '1', '--prepare-only')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'runs/acme-web/src').exists())
+
+    def test_cycle_runs_the_pool_and_publishes_the_queue(self):
+        (self.root / 'config/repos.txt').write_text('# pool\nacme/web\nacme/api\n')
+        queue = self.root / 'state/cycle-queue.json'
+        result = self.run_script('scan_cycle.sh', '1', T4P_CYCLE_QUEUE_FILE=str(queue))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.targets().count('phase-1'), 2)
+        self.assertEqual(json.loads(queue.read_text()), [])
+        self.assertTrue((self.root / 'runs/runner.log').is_file())
+        (self.root / 'config/repos.txt').unlink()
+        result = self.run_script('scan_cycle.sh', '1')
+        self.assertEqual(result.returncode, 78)
+        self.assertIn('missing', result.stderr)
+
+    def test_scheduler_pauses_runs_cycles_and_retries_what_could_not_start(self):
+        app = self.home / 'app'
+        shutil.copytree(SCRIPTS, app / 'scripts')
+        cycle_log = self.home / 'cycle.log'
+        # Stand in for a cycle so the scheduler's own behaviour stays visible.
+        (app / 'scripts/scan_cycle.sh').write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$CYCLE_LOG"\nexit "${CYCLE_EXIT:-0}"\n')
+        (app / 'scripts/scan_cycle.sh').chmod(0o755)
+        (self.root / 'config/repos.txt').write_text('acme/web\n')
+        schedule = self.root / 'config/schedule.json'
+        loop = ['bash', str(app / 'scripts/scan_loop.sh')]
+        base = {'T4P_POLL_SECONDS': '1', 'T4P_RETRY_SECONDS': '5', 'CYCLE_LOG': str(cycle_log)}
+
+        def start(**extra):
+            process = subprocess.Popen(loop, env=self.env(**base, **extra), stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True)
+            self.addCleanup(process.kill)
+            return process
+
+        def stop(process):
+            process.terminate()
+            return process.communicate(timeout=20)[0]
+
+        schedule.write_text(json.dumps({'enabled': False, 'submit_advisories': True}))
+        process = start()
+        self.wait_for(lambda: self.state()['status'] == 'disabled')
+        self.assertNotEqual(self.run_script('scan_loop.sh').returncode, 0)   # one loop at a time
+        output = stop(process)
+        self.assertEqual(process.returncode, 0, output)
+        self.assertIn('scanner paused', output)
+        self.assertIn('scanner loop stopped', output)
+        self.assertFalse(cycle_log.exists())
+
+        schedule.write_text(json.dumps({'enabled': True, 'interval_minutes': 360, 'phases': '1 2', 'jobs': 1,
+                                        'submit_advisories': True, 'advisory_dry_run': True, 'max_advisories_per_cycle': 3}))
+        process = start()
+        self.wait_for(lambda: (self.state()['status'], self.state()['last_exit']) == ('waiting', 0))
+        state = self.state()
+        self.assertEqual((state['enabled'], state['phases'], state['next_run'] - state['last_run']), (True, '1 2', 360 * 60))
+        output = stop(process)
+        self.assertEqual(cycle_log.read_text().splitlines(), ['1 2'])
+        self.assertEqual(json.loads((self.root / 'state/cycle-queue.json').read_text()), [])
+        self.assertIn('submission step (preview, at most 3)', output)
+        self.assertIn('"previewed": []', output)
+
+        schedule.write_text(json.dumps({'enabled': True, 'interval_minutes': 360, 'submit_advisories': False}))
+        (self.root / 'state/loop.json').write_text(json.dumps({'last_run': 0}))   # due now
+        process = start(CYCLE_EXIT='78')
+        self.wait_for(lambda: (self.state()['status'], self.state()['last_exit']) == ('waiting', 78))
+        output = stop(process)
+        state = self.state()
+        self.assertEqual(state['next_run'] - state['last_run'], 5)   # nothing was spent, so retry soon
+        self.assertIn('could not start', output)
+        self.assertNotIn('submission step', output)
+        self.assertIn('phases: \'1 2 3 4\'', output)   # a missing selection falls back to the default
+
+
+if __name__ == '__main__':
+    unittest.main()

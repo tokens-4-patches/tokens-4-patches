@@ -58,3 +58,48 @@ class ReportStagesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             set_setting(self.config, 'sample/repo', 'report_enabled', False)
         self.assertEqual(path.read_text(), 'broken')
+
+    def test_phase_selection_and_models_are_editable_at_both_levels(self):
+        repo = 'sample/repo'
+        for field, value in (('phase_enabled', {'phase': '4', 'enabled': True}), ('phase_enabled', {'phase': '1', 'enabled': False}),
+                             ('phase_model', {'phase': '2', 'model': 'openrouter/vendor/auditor'})):
+            set_setting(self.config, None, field, value)
+        view = profile(self.config)
+        self.assertEqual((view['phases'], view['models']), (['3', '4'], {'2': 'vendor/auditor'}))
+        set_setting(self.config, repo, 'phase_enabled', {'phase': '5', 'enabled': True})
+        set_setting(self.config, repo, 'phase_model', {'phase': '3', 'model': ''})
+        target = profile(self.config)['targets'][repo]
+        self.assertEqual((target['phases'], target['models']), (['3', '4', '5'], {}))
+        # A later global change leaves an explicit target selection alone.
+        set_setting(self.config, None, 'phase_enabled', {'phase': '3', 'enabled': False})
+        view = profile(self.config)
+        self.assertEqual((view['phases'], view['targets'][repo]['phases']), (['4'], ['3', '4', '5']))
+        self.assertEqual(json.loads((self.config / 'scan-overrides.json').read_text())['global_phase_models'], {'2': 'vendor/auditor'})
+
+    def test_rejected_changes_leave_the_saved_files_untouched(self):
+        set_setting(self.config, None, 'phase_enabled', {'phase': '3', 'enabled': False})
+        before = self.schedule.read_text()
+        invalid = (('phase_enabled', {'phase': '1', 'enabled': False}), ('phase_enabled', {'phase': '1', 'enabled': 'true'}),
+                   ('phase_enabled', {'phase': '1', 'selected': True}), ('phase_model', {'phase': '1', 'model': 'bad model'}),
+                   ('phase_model', {'phase': '7', 'model': 'vendor/x'}), ('phase_model', {'phase': '1', 'model': 4}),
+                   ('enabled', 'yes'), ('interval_minutes', 4), ('interval_minutes', True), ('jobs', 4), ('inherit_reporting', True))
+        for field, value in invalid:
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                set_setting(self.config, None, field, value)
+        for field in ('enabled', 'interval_minutes', 'advisory_mode'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                set_setting(self.config, 'sample/repo', field, True)
+        self.assertEqual(self.schedule.read_text(), before)
+        self.assertFalse((self.config / 'scan-overrides.json').exists())
+
+    def test_scheduler_settings_and_a_schedule_the_runner_rejects(self):
+        set_setting(self.config, None, 'enabled', True)
+        set_setting(self.config, None, 'interval_minutes', 1440)
+        self.assertEqual(profile(self.config)['run'], {'enabled': True, 'interval_minutes': 1440})
+        self.assertFalse(json.loads(self.schedule.read_text())['advisory_dry_run'])
+        schedule = json.loads(self.schedule.read_text())
+        schedule['jobs'] = 0
+        self.schedule.write_text(json.dumps(schedule))
+        with self.assertRaises(ValueError):
+            set_setting(self.config, None, 'phase_enabled', {'phase': '2', 'enabled': True})
+        self.assertEqual(json.loads(self.schedule.read_text()), schedule)

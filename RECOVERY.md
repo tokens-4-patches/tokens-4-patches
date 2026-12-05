@@ -10,9 +10,9 @@ Use `T4P_STATE_DIR` to point the wrapper at an existing compatible patch job dir
 
 | Relative path beneath `T4P_DATA_ROOT` | Purpose |
 | --- | --- |
-| `config/repos.txt`, `config/target-visibility.json` | Project pool and its public visibility rules. Restore together before exposing the status view. |
+| `config/repos.txt`, `config/target-visibility.json`, `config/schedule.json`, `config/scan-overrides.json` | Project pool and its public visibility rules, the scanner schedule and per-target phase settings. Restore together before exposing the status view or enabling the scanner. |
 | `state/findings.sqlite3` | Saved findings for local review. |
 | `state/opencode-v1/data/opencode/opencode.db` | Recorded OpenCode spend. |
 | `runs/`, `state/` | Per-project metadata, activity, and scheduler records read by the status page. Active processes and locks are not recoverable records. |
 
-For SQLite, use its backup API or stop the writer and take a consistent filesystem snapshot, including any journal files. Treat all of these paths as private data: they belong in an encrypted off-machine backup, not a Git remote. A source clone alone can restore the dashboards and worker, but it cannot restore private history. On a replacement host, set `T4P_DATA_ROOT` in a `[Service]` drop-in for `tokens-4-patches-public-status.service` and `tokens-4-patches-review.service`; restart those user services after `systemctl --user daemon-reload`.
+For SQLite, use its backup API or stop the writer and take a consistent filesystem snapshot, including any journal files. Treat all of these paths as private data: they belong in an encrypted off-machine backup, not a Git remote. A source clone alone can restore the dashboards and worker, but it cannot restore private history. On a replacement host, set `T4P_DATA_ROOT` in a `[Service]` drop-in for `tokens-4-patches-public-status.service`, `tokens-4-patches-review.service` and `tokens-4-patches-scan.service`; restart those user services after `systemctl --user daemon-reload`.

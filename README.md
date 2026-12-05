@@ -1,6 +1,6 @@
 # tokens-4-patches
 
-Self-hosted dashboards and tools for reviewing security findings and preparing patches. `t4p` deploys the web views, reads saved findings and project status, and prepares fixes for accepted GitHub security advisories. A fix is based on a pinned commit and can be published as a draft PR in the advisory's temporary private fork.
+Self-hosted dashboards and tools for scanning your own repositories for vulnerabilities, reviewing the findings and preparing patches. `t4p` deploys the web views and the scanner, reads saved findings and project status, and prepares fixes for accepted GitHub security advisories. A fix is based on a pinned commit and can be published as a draft PR in the advisory's temporary private fork.
 
 ## Install on a fresh host
 
@@ -10,7 +10,7 @@ On a Linux host with Bash, Git, Python 3.11+, `curl`, `tar`, `sha256sum`, `flock
 ./t4p deploy
 ```
 
-Deploy builds the public dashboard from the locked frontend dependencies, reuses OpenCode 1.19.6 or downloads and verifies it on Linux x86-64 or ARM64, installs the app, and enables and restarts its three user services. It checks each dashboard over HTTP before checking Tailscale. Where permitted, it enables lingering so the services start at boot without an SSH login. The first build or runtime download requires internet access.
+Deploy builds the public dashboard from the locked frontend dependencies, reuses OpenCode 1.19.6 or downloads and verifies it on Linux x86-64 or ARM64, installs the app, and enables and restarts its four user services. The scanner service starts paused. It checks each dashboard over HTTP before checking Tailscale. Where permitted, it enables lingering so the services start at boot without an SSH login. The first build or runtime download requires internet access.
 
 After updating the checkout, run `t4p deploy` from any directory (`~/.local/bin` must be on `PATH`). The launcher remembers the last checkout you deployed. To switch checkouts, or reconnect one after moving it, run `./t4p deploy` from its root.
 
@@ -31,8 +31,9 @@ Tailscale access is for the public status view only. In an interactive terminal,
 | Public project status: project pool, active runs, and estimated spend | `t4p public-status --port 8767` | `http://127.0.0.1:8767/` |
 | Private admin dashboard and findings list | `t4p review` | `http://127.0.0.1:8766/` |
 | Private patch status and operator guide | `t4p dashboard --brand 'Security Desk'` | `http://127.0.0.1:8765/` |
+| Continuous scanner over the project pool | `t4p scan` | No listener; `tokens-4-patches-scan.service` |
 
-For a remote host, for example, run `ssh -N -L 8765:127.0.0.1:8765 user@host` and open `http://127.0.0.1:8765/`. The status and review commands can read an existing deployment's data in place by setting `T4P_DATA_ROOT` to its root directory. A new installation has no projects, findings, or saved jobs. The read-only views display recorded activity; this distribution does not include the legacy scan scheduler or automated exploit pipeline.
+For a remote host, for example, run `ssh -N -L 8765:127.0.0.1:8765 user@host` and open `http://127.0.0.1:8765/`. The status and review commands can read an existing deployment's data in place by setting `T4P_DATA_ROOT` to its root directory. A new installation has no projects, findings, or saved jobs.
 
 The deployed public status page is included in `web/` and can be served without Node. To change the web interfaces, edit `frontend/` and run `t4p deploy`. The private dashboard can add, remove and restore targets, change public visibility, and show recorded spend and activity. New targets start private. Removing a target preserves its records and settings. Under **Patch settings**, set the default patch model; use **Overrides** on a project to choose a different one. `t4p remediate` chooses `--model`, then the project override, then the dashboard default, then `OPENROUTER_MODEL`, then the built-in model. Adding a target does not start a scan.
 
@@ -40,7 +41,30 @@ The deployed public status page is included in `web/` and can be served without 
 
 To set your own admin login token, add `ADMIN_TOKEN='your chosen token'` to `${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env` (mode `0600`), then run `systemctl --user restart tokens-4-patches-review.service`. A nonempty `ADMIN_TOKEN` already in the service environment takes precedence. With neither setting, the generated `admin.token` in the same directory remains in use. For a tailnet-only proxy, route a separate HTTPS port to `127.0.0.1:8766` and set `T4P_REVIEW_HOST` to the exact external `hostname:port` in the review service's environment. Keep this route separate from the public Funnel.
 
-**Scanner stages** shows the saved seven-phase profile from `config/schedule.json`, `config/scan-overrides.json`, and `config/openrouter.model`. The same cards appear under each target's **Overrides**. Phases 1–5 display the saved selection and effective model. For phase 6 you can change local reporting and its model. Phase 7 has global submission type, dry-run and cycle limit settings, plus a per-target inclusion choice. Saving a setting does not start a scanner, send an advisory or change the patch worker's model. When the scheduler is offline these settings are saved for reference; manual per-finding submission remains separate.
+**Scanner stages** edits the saved configuration in `config/schedule.json` and `config/scan-overrides.json`. Phases 1–6 can be selected globally and, under each target's **Overrides**, per target, and each phase can use its own model. The same cards hold the scanner's pause and enable control. See [Scan your own repositories](#scan-your-own-repositories) for what runs and what it spends.
+
+## Scan your own repositories
+
+The scanner runs [CodeCome](https://github.com/pruiz/CodeCome) on each target in `config/repos.txt`. It builds a Docker sandbox for the repository, then runs the phases you select. Phase 1 profiles the repository and its sandbox, 2 proposes vulnerabilities, 3 challenges them, 4 validates each one inside the sandbox, 5 develops a proof of concept that shows the impact, and 6 writes a local report under `runs/<target>/itemdb/`. Scan only software you own or whose maintainers asked you to test it.
+
+| To do this | Run |
+| --- | --- |
+| Scan one target now | `t4p run owner/repo "1 2 3"` |
+| Build a workspace without running an agent | `t4p run owner/repo --prepare-only` |
+| Scan every target once | `t4p cycle "1 2 3"` |
+| Run the scheduler in the foreground | `t4p scan` |
+
+`t4p run` uses the saved global phase selection when no phases are given. A target's own selection applies to automatic cycles and to `t4p cycle`; phases given on the command line are kept as given. A phase uses the target's model, then the global phase model, then the default model.
+
+The scheduler is the `tokens-4-patches-scan.service` user service. It reads `config/schedule.json` every ten seconds and starts paused, so no cycle runs until you choose **Enable scanner** under **Scanner stages**. An enabled scheduler starts a cycle once the interval has elapsed since the last one, so enabling it can start one immediately. Each cycle runs every target in the pool and then takes the submission step. **Pause scanner** stops new cycles; a cycle already running finishes. Phases 4–6 cost the most, so start with phases 1–3 or a long interval to measure the cost for your targets.
+
+The scanner needs Docker, `git`, `rsync`, `make` and `python3-venv` on the host, with the operator in the `docker` group. The first run for each workspace creates a Python environment and installs CodeQL. CodeCome is cloned into the data root on first use and follows its upstream default branch. If a cycle cannot start because a tool, Docker or `OPENROUTER_API_KEY` is unavailable, it spends nothing and is retried after ten minutes.
+
+Group membership reaches only sessions that start after it was granted. If the scanner service cannot reach Docker, **Scanner stages** says so. On the host, run `sudo bash bootstrap/docker_access.sh`; it gives the operator access to the Docker socket without restarting the user session.
+
+## Submit findings
+
+Nothing reaches GitHub until it is sent. The submission step saves a preview for each eligible finding under `state/advisories/`, and the **Findings** page previews and sends a private report or a draft advisory for one finding at a time. Only a finding with a confirmed validation and saved evidence is eligible, and each finding is sent once. Turning off **Preview only (dry run)** on stage 7 lets the submission step send up to the saved number of reports per cycle without individual review. A rejected report is not retried for six hours, and an uncertain outcome waits to be reconciled on the **Findings** page.
 
 ## Configure credentials
 

@@ -26,6 +26,7 @@ class DeployTest(unittest.TestCase):
                                         capture_output=True, check=True)
                 self.assertIn('Services and Tailscale skipped', result.stdout)
                 self.assertTrue((destination / 'web/ui.js').is_file())
+                self.assertTrue((destination / 'scripts/scan_loop.sh').is_file())
             with (destination / '.deploy.lock').open('a') as lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
                 result = subprocess.run([launcher, 'deploy', *options], env=env, cwd=home,

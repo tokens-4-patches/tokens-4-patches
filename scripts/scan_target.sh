@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Run one target through the CodeCome phases inside its sandbox.
+#   T4P_DATA_ROOT=/srv/tokens-4-patches scripts/scan_target.sh owner/name "1 2 3"
+# Add --prepare-only to build the workspace and stop before any agent runs.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/scan_lib.sh"
+
+require_tools git rsync make python3 flock
+slug='' args=() prepare_only=0
+for arg in "$@"; do
+  case $arg in
+    --prepare-only) prepare_only=1 ;;
+    -*) die "unknown option: $arg (expected --prepare-only)" ;;
+    *) args+=("$arg") ;;
+  esac
+done
+slug="${args[0]:-}"
+[[ -n "$slug" ]] || die 'usage: scan_target.sh <owner/repo> ["1 2 3"] [--prepare-only]'
+phases="${args[1]:-${PHASES:-1 2 3}}"
+slug="$(PYTHONPATH="$APP/scripts" python3 -c 'import sys, repo_config; print(repo_config.normalize(sys.argv[1]))' "$slug" 2>/dev/null)" \
+  || die 'expected owner/name'
+
+# Resolve once per run. Explicit phases keep their precedence; automatic cycles
+# and a target's saved selection replace them.
+scan_file="${T4P_SCAN_CONFIG_FILE:-$ROOT/config/scan-overrides.json}"
+if [[ -f "$scan_file" ]]; then
+  scan=(--config "$scan_file" --repo "$slug" --phases "$phases")
+  if [[ "${T4P_USE_TARGET_PHASES:-0}" == 1 ]]; then scan+=(--target-phases); fi
+  resolved="$(python3 "$APP/scripts/scan_config.py" "${scan[@]}" --sh)"
+  eval "$resolved"   # sets phases and phase_models[...]
+fi
+
+work="$(workspace_for "$slug")"
+
+# One writer per workspace. Findings live in shared files. flock releases
+# automatically if the runner is killed, which matters for a continuous loop.
+lock="$work/.lock"
+exec 9>"$lock"
+flock -n 9 || die "another run is already active for $slug (lock: $lock)"
+
+write_meta "$work" "$slug"
+emit_event "$work" "" "running" 0
+initializing=1
+trap 'rc=$?; if (( initializing && rc != 0 )); then emit_event "$work" "" "failed" "$rc"; fi' EXIT
+
+clone_dir="$(ensure_target_clone "$slug")"
+ensure_codecome
+snapshot_src "$clone_dir" "$work"
+copy_harness "$work"
+prepare_opencode_config "$work"
+initializing=0
+
+log "workspace: $work"
+log "model: $CODECOME_MODEL"
+log "phases: $phases"
+if (( prepare_only )); then
+  log "workspace prepared; no phase was run (--prepare-only)"
+  exit 0
+fi
+require_docker
+require_key
+
+for p in $phases; do
+  phase_model="${phase_models[$p]:-}"
+  if [[ -n "$phase_model" ]]; then phase_model="openrouter/$phase_model"; log "phase $p model: $phase_model"; else phase_model="$CODECOME_MODEL"; fi
+  if ! CODECOME_MODEL="$phase_model" run_phase "$work" "$p"; then
+    log "phase $p failed for $slug; stopping (workspace kept for inspection)"
+    exit 1
+  fi
+done
+
+log "done: $slug"

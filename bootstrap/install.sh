@@ -26,7 +26,7 @@ destination=$HOME/.local/share/tokens-4-patches
 source_link=$destination/source-checkout
 bin_dir=$HOME/.local/bin
 unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-units=(tokens-4-patches-{dashboard,review,public-status}.service)
+units=(tokens-4-patches-{dashboard,review,public-status,scan}.service)
 
 if (( EUID == 0 )); then
   printf 'Run this installer as the account that will operate t4p.\n' >&2
@@ -42,6 +42,8 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
 }
 git --version >/dev/null
 for file in "$root/t4p" "$root"/scripts/{serve_dashboard,serve_status,serve_review,service_ready,remediate}.py \
+            "$root"/scripts/{schedule_config,scan_config,review_submission}.py \
+            "$root"/scripts/{scan_lib,scan_target,scan_cycle,scan_loop}.sh \
             "$root"/dashboard/{index.html,guide.html,dashboard.css,status.js} "$root/web/index.html"; do
   if [[ ! -f $file ]]; then
     printf 'Missing installer input: %s\n' "$file" >&2
@@ -151,7 +153,7 @@ for folder in scripts dashboard review web; do
   install -d -m 700 -- "$destination/$folder"
   for file in "$root/$folder"/*; do
     case $file in
-      *.py|*/patch-agent.md|*.html|*.css|*.js) install -m 600 -- "$file" "$destination/$folder/" ;;
+      *.py|*.sh|*/patch-agent.md|*.html|*.css|*.js) install -m 600 -- "$file" "$destination/$folder/" ;;
     esac
   done
 done
@@ -178,6 +180,25 @@ if (( with_service )); then
     if ! systemctl --user is-active --quiet "$unit"; then
       printf 'Deployment failed: check systemctl --user status %s\n' "$unit" >&2
       exit 1
+    fi
+    if [[ $unit == tokens-4-patches-scan.service ]]; then
+      # The scanner has no listener. It is ready once its loop holds the scheduler lock.
+      state=$(systemctl --user show "$unit" --property=Environment --value | tr ' ' '\n' | tr -d '"' | sed -n 's/^T4P_DATA_ROOT=//p')
+      state=${state:-${XDG_STATE_HOME:-$HOME/.local/state}/tokens-4-patches}/state
+      ready=0
+      for _ in {1..50}; do
+        if python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from collect_status import runner_lock_held; sys.exit(0 if runner_lock_held(Path(sys.argv[2]), "loop.lock") is True else 1)' "$root/scripts" "$state" 2>/dev/null; then
+          ready=1
+          break
+        fi
+        sleep 0.2
+      done
+      if (( ! ready )); then
+        printf 'Deployment failed: the scanner did not start; check systemctl --user status %s\n' "$unit" >&2
+        exit 1
+      fi
+      printf '%s: scanner service active\n' "$unit"
+      continue
     fi
     status=$(systemctl --user show "$unit" --property=StatusText --value)
     url=${status#Listening on }

@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# Shared helpers for the CodeCome runner. Sourced, never executed.
+#
+# Code (a checkout or an installed deployment) lives under APP. Project data
+# (config, runs, targets, state and the CodeCome checkout) lives under ROOT.
+
+set -euo pipefail
+
+APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${T4P_DATA_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/tokens-4-patches}"
+CODECOME_URL="${CODECOME_URL:-https://github.com/pruiz/CodeCome.git}"
+CODECOME_DIR="${CODECOME_DIR:-$ROOT/codecome}"
+TARGETS_DIR="${TARGETS_DIR:-$ROOT/targets}"
+RUNS_DIR="${RUNS_DIR:-$ROOT/runs}"
+CLONE_DEPTH="${CLONE_DEPTH:-1}"
+GITHUB_URL="${T4P_GITHUB_URL:-https://github.com}"
+
+# Exit status that tells the scheduler a cycle could not start. Nothing was
+# spent, so it retries sooner than after a cycle that failed midway.
+UNAVAILABLE=78
+
+log()   { printf '[%s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
+warn()  { printf '[%s] warning: %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
+die()   { log "error: $1"; exit "${2:-1}"; }
+
+require_tools() {
+  local tool
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool" "$UNAVAILABLE"
+  done
+}
+
+require_docker() {
+  docker info >/dev/null 2>&1 || die "Docker is not reachable as $(id -un). Group membership reaches new sessions only; on the host run: sudo bash bootstrap/docker_access.sh" "$UNAVAILABLE"
+}
+
+require_key() {
+  [[ -n "${OPENROUTER_API_KEY:-}" ]] || die "OPENROUTER_API_KEY is not set; add it to ${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env" "$UNAVAILABLE"
+}
+
+# One model slug for every phase unless a phase model is saved. The model
+# module prints the provider-qualified form CodeCome expects.
+CODECOME_MODEL="${CODECOME_MODEL:-$(python3 "$APP/scripts/model_config.py" --config "$ROOT/config/openrouter.model" show)}"
+
+# CodeCome targets OpenCode 1.x (>=1.14.50), while the interactive OpenCode
+# app may be 2.x. Keep a separate 1.x binary for harness processes and put an
+# `opencode` symlink first on PATH only inside the runner.
+_opencode_v1="${OPENCODE_V1_BIN:-}"
+if [[ -z "$_opencode_v1" ]]; then
+  for _cand in "$APP/runtime/opencode" /usr/local/bin/opencode1 "${HOME:-/root}/.opencode-v1/bin/opencode"; do
+    if [[ -x "$_cand" ]]; then
+      _opencode_v1="$_cand"
+      break
+    fi
+  done
+fi
+if [[ -n "$_opencode_v1" && -x "$_opencode_v1" ]]; then
+  if [[ "$(basename "$_opencode_v1")" == "opencode" ]]; then
+    export PATH="$(dirname "$_opencode_v1"):$PATH"
+  else
+    mkdir -p "$ROOT/state/bin"
+    ln -sfn "$_opencode_v1" "$ROOT/state/bin/opencode"
+    export PATH="$ROOT/state/bin:$PATH"
+  fi
+  # OpenCode 1.x must not share its SQLite database or config with the 2.x app.
+  _v1_home="$ROOT/state/opencode-v1"
+  mkdir -p "$_v1_home/data" "$_v1_home/state" "$_v1_home/cache" "$_v1_home/config"
+  export XDG_DATA_HOME="$_v1_home/data"
+  export XDG_STATE_HOME="$_v1_home/state"
+  export XDG_CACHE_HOME="$_v1_home/cache"
+  export XDG_CONFIG_HOME="$_v1_home/config"
+else
+  warn "OpenCode 1.x not found; CodeCome requires >=1.14.50"
+fi
+
+safe_name() { printf '%s' "$1" | tr '/.' '--'; }
+
+ensure_codecome() {
+  if [[ -d "$CODECOME_DIR/.git" ]]; then
+    git -C "$CODECOME_DIR" fetch --quiet --depth 1 origin HEAD
+    git -C "$CODECOME_DIR" reset --quiet --hard FETCH_HEAD
+  else
+    log "cloning CodeCome -> $CODECOME_DIR"
+    git clone --quiet --depth 1 "$CODECOME_URL" "$CODECOME_DIR"
+  fi
+}
+
+remote_for() { printf '%s/%s.git' "$GITHUB_URL" "$1"; }
+
+ensure_target_clone() {
+  local slug="$1" safe dest
+  safe="$(safe_name "$slug")"
+  dest="$TARGETS_DIR/$safe"
+  mkdir -p "$TARGETS_DIR"
+
+  if [[ -d "$dest/.git" ]]; then
+    log "fetching $slug"
+    if [[ "$CLONE_DEPTH" == "0" ]]; then
+      git -C "$dest" fetch --quiet --prune origin
+      git -C "$dest" reset --quiet --hard "origin/HEAD"
+    else
+      git -C "$dest" fetch --quiet --depth 1 origin HEAD
+      git -C "$dest" reset --quiet --hard FETCH_HEAD
+    fi
+  else
+    log "cloning $slug"
+    if [[ "$CLONE_DEPTH" == "0" ]]; then
+      git clone --quiet "$(remote_for "$slug")" "$dest"
+    else
+      git clone --quiet --depth "$CLONE_DEPTH" "$(remote_for "$slug")" "$dest"
+    fi
+  fi
+  printf '%s\n' "$dest"
+}
+
+workspace_for() {
+  local dest="$RUNS_DIR/$(safe_name "$1")"
+  mkdir -p "$dest"
+  printf '%s\n' "$dest"
+}
+
+snapshot_src() {
+  local clone_dir="$1" work="$2"
+  rm -rf "$work/src"
+  mkdir -p "$work/src"
+  git -C "$clone_dir" archive --format=tar HEAD | tar -x -C "$work/src"
+}
+
+copy_harness() {
+  local work="$1"
+  rsync -a --delete \
+    --exclude '.git' --exclude '.venv' --exclude 'runs' --exclude 'tmp' \
+    --exclude 'src' --exclude 'sandbox' --exclude 'itemdb' \
+    --exclude '__pycache__' --exclude '.lock' --exclude '.lock.d' \
+    --exclude 'meta.json' --exclude 'events.jsonl' \
+    --exclude '.tools' \
+    "$CODECOME_DIR/" "$work/"
+
+  # Share one managed CodeQL install across workspaces instead of downloading
+  # the bundle into every repo workspace.
+  mkdir -p "$ROOT/state/codeql-tools"
+  if [[ ! -e "$work/.tools" && ! -L "$work/.tools" ]]; then
+    ln -s "$ROOT/state/codeql-tools" "$work/.tools"
+  fi
+
+  if [[ ! -x "$work/.venv/bin/python3" ]]; then
+    log "initialising CodeCome venv in $work"
+    ( cd "$work" && make init ) || die "CodeCome initialization failed"
+  fi
+  # Do not silently disable CodeQL when its installation is missing.
+  if [[ ! -f "$work/.tools/codeql/.disabled" \
+        && ! -x "$work/.tools/codeql/linux64/current/codeql" ]]; then
+    log "CodeQL missing; installing it for this workspace"
+    ( cd "$work" && make init ) || die "CodeQL initialization failed"
+  fi
+}
+
+prepare_opencode_config() {
+  local work="$1" dir name
+  mkdir -p "$ROOT/state/opencode-configs"
+  dir="$(mktemp -d "$ROOT/state/opencode-configs/run.XXXXXXXX")"
+  python3 - "$work/opencode.json" "$dir/opencode.json" <<'PY'
+import json, pathlib, sys
+source, dest = map(pathlib.Path, sys.argv[1:])
+config = json.loads(source.read_text()) if source.is_file() else {}
+if not isinstance(config, dict):
+    raise ValueError("OpenCode config must be an object")
+config["plugin"] = []
+dest.write_text(json.dumps(config, indent=2) + "\n")
+PY
+  for name in agents skills commands tools; do
+    if [[ -d "$work/.opencode/$name" ]]; then
+      ln -s "$work/.opencode/$name" "$dir/$name"
+    fi
+  done
+  export OPENCODE_CONFIG_DIR="$dir"
+  export OPENCODE_DISABLE_PROJECT_CONFIG=1
+  unset OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT
+  log "using isolated OpenCode config (workspace plugins temporarily disabled)"
+}
+
+write_meta() {
+  local work="$1" slug="$2"
+  python3 - "$work/meta.json" "$slug" "$CODECOME_MODEL" <<'PY'
+import datetime, json, sys
+path, slug, model = sys.argv[1:4]
+json.dump(
+    {
+        "repo": slug,
+        "model": model,
+        "started_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        "host": __import__("socket").gethostname(),
+    },
+    open(path, "w", encoding="utf-8"),
+    indent=2,
+)
+PY
+}
+
+emit_event() {
+  local work="$1" phase="$2" state="$3" code="${4:-0}"
+  printf '{"ts":"%s","phase":"%s","state":"%s","exit":%s}\n' \
+    "$(date -u +%FT%TZ)" "$phase" "$state" "$code" >> "$work/events.jsonl"
+}
+
+run_phase() {
+  local work="$1" phase="$2" target
+  case "$phase" in
+    1) target="phase-1" ;;
+    2) target="phase-2" ;;
+    3) target="phase-3" ;;
+    4) target="validate-all" ;;
+    5) target="exploit-all" ;;
+    6) target="phase-6" ;;
+    *) die "unknown phase '$phase' (expected 1..6)" ;;
+  esac
+
+  log "phase $phase -> make $target"
+  emit_event "$work" "$phase" "running" 0
+  local rc=0
+  ( cd "$work" && CODECOME_MODEL="$CODECOME_MODEL" make "$target" ) 9>&- || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    emit_event "$work" "$phase" "done" 0
+  else
+    emit_event "$work" "$phase" "failed" "$rc"
+    return "$rc"
+  fi
+}

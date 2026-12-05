@@ -1,7 +1,9 @@
 """Parse the configured project pool."""
 from __future__ import annotations
 
+import argparse
 import re
+from pathlib import Path
 
 SLUG_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*)/[A-Za-z0-9](?:[A-Za-z0-9._-]*)$")
 
@@ -31,3 +33,16 @@ def parse(text: str) -> list[str]:
         except ValueError:
             continue
     return repos
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("command", choices=["list"])
+    args = parser.parse_args()
+    for repo in parse(args.config.read_text(encoding="utf-8")):
+        print(repo)
+
+
+if __name__ == "__main__":
+    main()

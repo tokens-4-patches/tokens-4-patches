@@ -6,6 +6,29 @@ state_dir=${T4P_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/tokens-4-patche
 data_root=${T4P_DATA_ROOT:-$state_dir}
 env_file=${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env
 
+load_worker_env() {
+  if [[ -f $env_file ]]; then
+    set -a
+    # The local operator owns this file; its contents use Bash syntax.
+    source "$env_file"
+    set +a
+  fi
+  unset ADMIN_TOKEN
+}
+
+# Docker group membership reaches new sessions only. An older shell reaches the
+# socket through sg, which keeps the interactive commands working.
+with_docker() {
+  if docker info >/dev/null 2>&1; then
+    "$@"
+  else
+    sg docker -c "$(printf '%q ' "$@")" || {
+      printf 'Docker is not reachable as %s. On the host run: sudo bash bootstrap/docker_access.sh\n' "$(id -un)" >&2
+      exit 1
+    }
+  fi
+}
+
 case ${1:-help} in
   deploy)
     shift
@@ -22,19 +45,36 @@ case ${1:-help} in
     shift
     umask 077
     if [[ $command == remediate ]]; then
-      if [[ -f $env_file ]]; then
-        set -a
-        # The local operator owns this file; its contents use Bash syntax.
-        source "$env_file"
-        set +a
-      fi
-      unset ADMIN_TOKEN
+      load_worker_env
       if [[ -z ${OPENCODE_V1_BIN:-} && -x $root/runtime/opencode ]]; then
         export OPENCODE_V1_BIN="$root/runtime/opencode"
       fi
       exec python3 "$root/scripts/remediate.py" --state "$state_dir" "$@"
     fi
     exec python3 "$root/scripts/remediate.py" --state "$state_dir" --status "$@"
+    ;;
+  run|cycle)
+    command=$1
+    shift
+    load_worker_env
+    export T4P_DATA_ROOT="$data_root"
+    if [[ $command == run ]]; then
+      [[ $# -ge 1 ]] || { printf 'Usage: t4p run OWNER/REPO ["1 2 3"] [--prepare-only]\n' >&2; exit 2; }
+      if [[ $# -eq 1 || ( $# -eq 2 && $2 == --prepare-only ) ]]; then
+        # Without explicit phases, a manual run uses the saved global selection.
+        eval "$(python3 "$root/scripts/schedule_config.py" --config "$data_root/config/schedule.json" sh)"
+        set -- "$1" "$phases" ${2:+"$2"}
+      fi
+      with_docker bash "$root/scripts/scan_target.sh" "$@"
+    else
+      with_docker bash "$root/scripts/scan_cycle.sh" "${1:-}"
+    fi
+    ;;
+  scan)
+    shift
+    load_worker_env
+    export T4P_DATA_ROOT="$data_root"
+    exec bash "$root/scripts/scan_loop.sh" "$@"
     ;;
   dashboard)
     shift
@@ -65,6 +105,9 @@ Usage:
   t4p deploy [--prebuilt] [--with-runtime] [--no-service] [--no-tailscale | --tailnet-required]
   t4p remediate OWNER/REPO GHSA-ID [--publish] [--model MODEL]
   t4p status OWNER/REPO GHSA-ID
+  t4p run OWNER/REPO ["1 2 3"] [--prepare-only]
+  t4p cycle ["1 2 3"]
+  t4p scan
   t4p dashboard [--port PORT] [--brand NAME]
   t4p public-status [--port PORT]
   t4p review [--port PORT] [--db PATH]

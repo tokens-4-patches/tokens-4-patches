@@ -1,14 +1,20 @@
-"""Read the original phase profile and edit only local-report and disclosure settings."""
+"""Read the original phase profile and edit scanner, report and disclosure settings."""
 import fcntl
 import json
 
 import model_config
+import schedule_config
+import scan_config
 from repo_config import parse
 from target_visibility import atomic_text
 
 
 DEFAULT_PHASES = '1 2 3 4'
+PHASES = ('1', '2', '3', '4', '5', '6')
 SUBMISSION = {'submit_advisories': False, 'advisory_dry_run': True, 'advisory_mode': 'report', 'max_advisories_per_cycle': 1}
+RUN = ('enabled', 'interval_minutes')
+GLOBAL = (*RUN, *SUBMISSION, 'report_enabled', 'report_model', 'phase_enabled', 'phase_model')
+TARGET = ('submit_advisories', 'report_enabled', 'report_model', 'inherit_reporting', 'phase_enabled', 'phase_model')
 
 
 def document(path):
@@ -23,7 +29,7 @@ def document(path):
 
 def selection(value):
     parts = [str(p).strip() for p in value] if isinstance(value, list) else str(value).replace(',', ' ').split()
-    if not parts or any(p not in ('1', '2', '3', '4', '5', '6') for p in parts):
+    if not parts or any(p not in PHASES for p in parts):
         raise ValueError('Invalid saved phase selection')
     return list(dict.fromkeys(parts))
 
@@ -32,7 +38,7 @@ def models(values):
     if not isinstance(values, dict):
         raise ValueError('Invalid phase models')
     return {stage: model_config.normalize(value) for stage, value in values.items()
-            if stage in ('1', '2', '3', '4', '5', '6') and isinstance(value, str) and value}
+            if stage in PHASES and isinstance(value, str) and value}
 
 
 def profile(config):
@@ -55,14 +61,18 @@ def profile(config):
             raise ValueError('Invalid target profile')
         result[repo] = {'phases': selection(item['phases']) if item.get('phases') is not None else None,
                         'models': models(item.get('phase_models', {})), 'excluded': item.get('exclude_from_auto_submit') is True}
+    saved = schedule_config.normalize(schedule)
     return {'phases': selection(schedule.get('phases', DEFAULT_PHASES)), 'submission': options,
             'models': models(overrides.get('global_phase_models', {})), 'targets': result,
+            'run': {field: saved[field] for field in RUN},
             'base': model_config.describe(config / 'openrouter.model')['model']}
 
 
 def validate(field, value):
-    if field == 'report_model' and isinstance(value, str):
-        return model_config.normalize(value)
+    if field == 'enabled' and type(value) is bool:
+        return value
+    if field == 'interval_minutes' and type(value) is int and 5 <= value <= 10080:
+        return value
     if field in ('report_enabled', 'submit_advisories', 'advisory_dry_run') and type(value) is bool:
         return value
     if field == 'advisory_mode' and value in ('report', 'advisory'):
@@ -72,16 +82,46 @@ def validate(field, value):
     raise ValueError('Invalid reporting setting')
 
 
+def phase_setting(field, value):
+    """Return (phase, 'enabled' or 'model', value) for a phase field, or None for any other field."""
+    if field in ('report_enabled', 'report_model'):
+        phase, kind = '6', field.removeprefix('report_')
+    elif field in ('phase_enabled', 'phase_model'):
+        kind = field.removeprefix('phase_')
+        if not isinstance(value, dict) or set(value) != {'phase', kind}:
+            raise ValueError('Invalid phase setting')
+        phase, value = value['phase'], value[kind]
+    else:
+        return None
+    if not isinstance(phase, str) or phase not in PHASES or not isinstance(value, str if kind == 'model' else bool):
+        raise ValueError('Invalid phase setting')
+    return phase, kind, model_config.normalize(value) if kind == 'model' else value
+
+
+def check(data, path, schedule_path):
+    """Refuse a document that the runner would reject or read differently."""
+    try:
+        if path == schedule_path:
+            schedule_config.normalize(data, strict=True)
+        else:
+            scan_config.normalize(data)
+    except ValueError as exc:
+        raise ValueError('Invalid saved profile') from exc
+
+
 def set_setting(config, repo, field, value):
-    inherit = field == 'inherit_reporting' and repo is not None and value is True
-    if not inherit:
-        value = validate(field, value)
     target = repo is not None
     if target and (not isinstance(repo, str) or repo not in parse((config / 'repos.txt').read_text())
-                   or field not in ('report_enabled', 'submit_advisories', 'report_model', 'inherit_reporting')):
+                   or field not in TARGET):
         raise ValueError('Invalid target setting')
+    if not target and field not in GLOBAL:
+        raise ValueError('Invalid setting')
+    inherit = target and field == 'inherit_reporting' and value is True
+    phase = None if inherit else phase_setting(field, value)
+    if phase is None and not inherit:
+        value = validate(field, value)
     schedule_path = config / 'schedule.json'
-    path = config / 'scan-overrides.json' if target or field == 'report_model' else schedule_path
+    path = config / 'scan-overrides.json' if target or (phase and phase[1] == 'model') else schedule_path
     config.mkdir(parents=True, exist_ok=True)
     with path.with_suffix('.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -94,30 +134,28 @@ def set_setting(config, repo, field, value):
             section = targets.setdefault(repo, {})
         if not isinstance(section, dict):
             raise ValueError('Invalid saved profile')
-        if field == 'report_model':
+        if phase and phase[1] == 'model':
+            stage, _, model = phase
             values = section.setdefault('phase_models' if target else 'global_phase_models', {})
             if not isinstance(values, dict):
                 raise ValueError('Invalid saved models')
-            if value:
-                values['6'] = value
+            if model:
+                values[stage] = model
             else:
-                values.pop('6', None)
-        elif field == 'report_enabled' or inherit:
+                values.pop(stage, None)
+        elif inherit:
+            section.pop('phases', None)
+            section.pop('exclude_from_auto_submit', None)
+        elif phase:
+            stage, _, enabled = phase
             base = selection(document(schedule_path).get('phases', DEFAULT_PHASES))
             current = selection(section['phases']) if section.get('phases') is not None else base
-            enabled = '6' in base if inherit else value
-            phases = [p for p in current if p != '6' or enabled]
-            if enabled and '6' not in phases:
-                phases.append('6')
+            phases = [p for p in current if p != stage or enabled]
+            if enabled and stage not in phases:
+                phases.append(stage)
             if not phases:
                 raise ValueError('At least one saved phase is required')
-            if target and inherit:
-                section.pop('exclude_from_auto_submit', None)
-                if current == base or phases == base:
-                    section.pop('phases', None)
-                else:
-                    section['phases'] = ' '.join(phases)
-            elif phases != current:
+            if phases != current:
                 section['phases'] = ' '.join(phases)
         elif target:
             section['exclude_from_auto_submit'] = not value
@@ -125,4 +163,5 @@ def set_setting(config, repo, field, value):
             if field == 'submit_advisories' and value and not section.get(field):
                 section['advisory_dry_run'] = True
             section[field] = value
+        check(data, path, schedule_path)
         atomic_text(path, json.dumps(data, indent=2, sort_keys=True) + '\n')
