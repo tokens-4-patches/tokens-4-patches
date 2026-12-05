@@ -2,13 +2,13 @@ import React, { useState } from 'react';
 import { BodyShort, Button, Checkbox, Heading, Select } from '@navikt/ds-react';
 import { ModelPicker } from './models';
 
-const names = ['Recon & sandbox', 'Find potential vulnerabilities', 'Challenge the findings', 'Validate findings', 'Develop exploits', 'Write a local report', 'Submit findings to GitHub'];
+export const stageNames = ['Recon & sandbox', 'Find potential vulnerabilities', 'Challenge the findings', 'Validate findings', 'Develop exploits', 'Write a local report', 'Submit findings to GitHub'];
 const intervals = [[60, 'Every hour'], [360, 'Every 6 hours'], [720, 'Every 12 hours'], [1440, 'Daily'], [10080, 'Weekly']];
 
 function PhaseModel({ phase, saved, inherited, busy, save }) {
   const [value, setValue] = useState(saved);
   return <form className="form-row" onSubmit={e => {e.preventDefault(); save('phase_model', {phase, model: value.trim()});}}>
-    <ModelPicker className="grow" size="small" label={`${names[Number(phase) - 1]} model`} value={value}
+    <ModelPicker className="grow" size="small" label={`${stageNames[Number(phase) - 1]} model`} value={value}
       description={`Leave blank to inherit ${inherited}.`} onChange={setValue}/>
     <Button size="small" type="submit" disabled={busy || value.trim() === saved}>Save model</Button></form>;
 }
@@ -50,7 +50,7 @@ export function StageCards({ profile, repo = null, busy, change }) {
     <BodyShort className="muted">{repo ? 'Phases and models for this target. A target selection replaces the global one, and a blank model inherits the global phase model.'
       : 'Saved configuration for automatic cycles. Each cycle runs the selected phases on every target in the pool with the model saved for that phase. GitHub submission stays in preview mode until dry run is turned off; the Findings page sends individual reports after review.'}</BodyShort>
     {repo && <BodyShort size="small">{override?.phases ? `Target phase selection: ${selected.join(', ')}` : `Using global phase selection: ${selected.join(', ')}`}</BodyShort>}
-    <div className="phase-list">{names.map((name, index) => {
+    <div className="phase-list">{stageNames.map((name, index) => {
       const id = String(index + 1), advisory = id === '7';
       const inherited = (repo && profile.models[id]) || profile.base;
       const savedModel = (repo ? override?.models?.[id] : profile.models[id]) || '';

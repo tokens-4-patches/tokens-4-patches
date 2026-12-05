@@ -16,12 +16,18 @@ function Working({ children }) {
   return <span className="working"><span className="spinner" aria-hidden="true" />{children}</span>;
 }
 
-function NextCycle({ timestamp }) {
+function remainingText(remaining) {
+  if (remaining >= 86400) return `${Math.floor(remaining / 86400)}d ${Math.floor((remaining % 86400) / 3600)}h`;
+  if (remaining >= 3600) return `${Math.floor(remaining / 3600)}h ${Math.floor((remaining % 3600) / 60)}m`;
+  if (remaining >= 60) return `${Math.floor(remaining / 60)}m ${remaining % 60}s`;
+  return `${remaining}s`;
+}
+
+function NextScan({ timestamp }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    const current = Date.now();
-    setNow(current);
-    if (current >= timestamp) return;
+    setNow(Date.now());
+    if (Date.now() >= timestamp) return;
     const timer = setInterval(() => {
       const current = Date.now();
       setNow(current);
@@ -31,33 +37,29 @@ function NextCycle({ timestamp }) {
   }, [timestamp]);
 
   const remaining = Math.max(0, Math.ceil((timestamp - now) / 1000));
-  const units = [
-    ["Days", Math.floor(remaining / 86400)],
-    ["Hours", Math.floor(remaining / 3600) % 24],
-    ["Minutes", Math.floor(remaining / 60) % 60],
-    ["Seconds", remaining % 60],
-  ];
   const next = new Date(timestamp);
   const iso = next.toISOString();
-  return <div className="cycle-timing">
-    <div className="scan-countdown" role="timer" aria-label="Time until next cycle">
-      {remaining ? units.map(([label, value]) => (label !== "Days" || value > 0) && (
-        <span className="countdown-unit" key={label}>
-          <span className="countdown-value">{label === "Days" ? value : String(value).padStart(2, "0")}</span>{" "}
-          <span className="countdown-label">{label}</span>
-        </span>
-      )) : <span className="cycle-state">Due now</span>}
-    </div>
-    <BodyShort size="small" className="muted">Scheduled for <time dateTime={iso} title={iso}>{next.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time></BodyShort>
-  </div>;
+  return <BodyShort size="small" className="muted scan-note" role="timer" aria-label="Time until the next scan">
+    {remaining ? <>Next scan in <strong>{remainingText(remaining)}</strong></> : "Next scan is due now"}
+    {" · "}<time dateTime={iso} title={iso}>{next.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
+  </BodyShort>;
 }
 
 function ScanSchedule({ cycle, running, loading, loaded, stale }) {
-  const next = cycle?.status === "waiting" && Number.isFinite(cycle.next_run) ? cycle.next_run * 1000 : NaN;
+  const status = cycle?.status;
+  const next = status === "waiting" && Number.isFinite(cycle.next_run) ? cycle.next_run * 1000 : NaN;
   const scheduled = Number.isFinite(new Date(next).getTime());
-  const inProgress = cycle?.status === "running";
-  const message = loading ? "Loading schedule" : cycle?.status === "disabled" ? "Automatic scanning is off"
-    : cycle?.status === "offline" ? "Scheduler offline. No next run." : inProgress ? "Cycle in progress" : "Schedule unavailable";
+  const queued = Array.isArray(cycle?.queue)
+    ? cycle.queue.filter(repo => typeof repo === "string" && !running.includes(repo))
+    : null;
+  const upcoming = queued?.slice(0, 5) || [];
+  const more = queued ? queued.length - upcoming.length : 0;
+  const message = status === "disabled" ? "Automatic scanning is off."
+    : status === "offline" ? "The scheduler is offline."
+    : queued === null ? "The queue is unavailable."
+    : status === "running" ? "No further public projects in this scan."
+    : status === "waiting" ? "No public projects are queued."
+    : "The queue is unavailable.";
 
   return <div className="scan-overview">
     <div className="scan-activity">
@@ -68,8 +70,13 @@ function ScanSchedule({ cycle, running, loading, loaded, stale }) {
       </section>
     </div>
     <section className="scan-schedule">
-      <Heading level="2" size="medium">Next scan cycle</Heading>
-      {scheduled ? <NextCycle timestamp={next} /> : <BodyShort className="cycle-state">{inProgress && !stale ? <Working>{message}</Working> : message}</BodyShort>}
+      <Heading level="2" size="medium">Coming up</Heading>
+      {upcoming.length ? <>
+        <ol className="scan-list scan-upcoming" aria-label="Projects coming up">{upcoming.map(repo => <li key={repo}>{repo}</li>)}</ol>
+        {more > 0 && <BodyShort size="small" className="muted">and {more} more</BodyShort>}
+      </> : <BodyShort className="muted">{loading ? <Working>Checking the queue</Working> : loaded ? message : "The queue is unavailable."}</BodyShort>}
+      {scheduled && <NextScan timestamp={next} />}
+      {status === "running" && upcoming.length > 0 && <BodyShort size="small" className="muted scan-note">These start as running projects finish.</BodyShort>}
     </section>
   </div>;
 }

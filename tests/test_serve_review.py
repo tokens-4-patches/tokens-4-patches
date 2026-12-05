@@ -188,6 +188,46 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertNotIn('acme/new', config.read_text())
         self.assertEqual(next(p['visibility'] for p in inventory()['projects'] if p['repo']=='acme/new'), 'Unlisted')
 
+    def test_admin_run_details_show_the_stage_but_public_status_does_not(self):
+        root = self.db.parent
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('owner/project\n')
+        work = root / 'runs/owner-project'
+        work.mkdir(parents=True)
+        (work / 'meta.json').write_text(json.dumps({
+            'repo': 'owner/project', 'started_at': '2026-02-01T10:00:00+00:00',
+        }))
+        events = [
+            # An older run must not leak into the current run's history.
+            {'ts': '2026-01-31T09:00:00Z', 'phase': '6', 'state': 'done', 'exit': 0},
+            {'ts': '2026-02-01T10:00:01Z', 'phase': '1', 'state': 'running', 'exit': 0},
+            {'ts': '2026-02-01T10:01:00Z', 'phase': '1', 'state': 'done', 'exit': 0},
+            {'ts': '2026-02-01T10:01:01Z', 'phase': '2', 'state': 'running', 'exit': 0},
+        ]
+        (work / 'events.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
+        headers = self.start_admin(root)
+
+        with (work / '.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            inventory = json.loads(self.request(route='/api/inventory', headers=headers)[2])
+            public = public_status(root / 'runs', self.db, root / 'config/repos.txt')
+        project = next(item for item in inventory['projects'] if item['repo'] == 'owner/project')
+        self.assertTrue(project['running'])
+        self.assertEqual(project['run']['phase'], '2')
+        self.assertEqual(project['run']['state'], 'running')
+        self.assertEqual([(event['phase'], event['state']) for event in project['run']['history']],
+                         [('1', 'running'), ('1', 'done'), ('2', 'running')])
+
+        self.assertEqual(public['running'], ['owner/project'])
+        self.assertNotIn('phase', json.dumps(public))
+        self.assertNotIn('Recon', json.dumps(public))
+
+        # The lock is gone, so an unfinished last event is reported as interrupted.
+        inventory = json.loads(self.request(route='/api/inventory', headers=headers)[2])
+        project = next(item for item in inventory['projects'] if item['repo'] == 'owner/project')
+        self.assertFalse(project['running'])
+        self.assertEqual(project['run']['state'], 'interrupted')
+
     def start_admin(self, root, token='test-key', **options):
         """Serve the private dashboard for ``root``; later requests go to it."""
         admin = make_server(self.db, port=0, data_root=root, token=token, **options)

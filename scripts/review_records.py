@@ -11,6 +11,7 @@ from repo_config import normalize, parse
 from target_visibility import load as load_visibility
 import model_config
 from serve_status import project_activity
+from run_status import progress as run_progress
 from spend import total_project_spend
 
 
@@ -110,11 +111,13 @@ def inventory(root, db, jobs=None):
     counts = Counter(row['repo'] for row in rows)
     state = root / 'state'
     active, spend = project_activity(root / 'runs', state / 'opencode-v1/data/opencode/opencode.db', state, jobs or state)
+    progress = run_progress(root / 'runs')
     projects = []
     for repo in sorted(pool | counts.keys() | visibility.keys() | active | (spend or {}).keys()):
         projects.append(dict(repo=repo, count=counts[repo], visibility=('Unlisted' if repo not in pool
                              else 'Public' if visibility.get(repo, True) else 'Private'), running=repo in active,
-                             spend=None if spend is None else spend.get(repo), model=model_config.load(model_config.patch_model_path(repo))))
+                             run=progress.get(repo), spend=None if spend is None else spend.get(repo),
+                             model=model_config.load(model_config.patch_model_path(repo))))
     return {'projects': projects, 'findings': rows, 'total_spend_usd': total_project_spend(spend),
             'default_model': model_config.load(model_config.patch_model_path())}
 

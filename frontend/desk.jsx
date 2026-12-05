@@ -4,7 +4,7 @@ import { ActionMenu, Accordion, BodyShort, Button, Heading, Link, Modal, Paginat
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
 import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
-import { StageCards } from './stages';
+import { StageCards, stageNames } from './stages';
 import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ModelProviderStatus } from './models';
 
 const findingsPage = location.pathname !== '/';
@@ -83,6 +83,55 @@ function ProjectSettings({ row, data, busy, change, close }) {
   </div></dialog>;
 }
 
+const runStateNames = {running: 'Running', done: 'Finished', failed: 'Failed', interrupted: 'Interrupted'};
+
+function stageName(phase) {
+  const name = stageNames[Number(phase) - 1];
+  return name ? `Phase ${phase}: ${name}` : 'Unknown stage';
+}
+
+function moment(value) {
+  const when = new Date(value);
+  return Number.isNaN(when.getTime()) ? value : when.toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'medium'});
+}
+
+function Activity({ row, queued }) {
+  const run = row.run;
+  if (row.running) return <span className="cell-stack">
+    <strong>{run ? stageName(run.phase) : 'Starting'}</strong>
+    <small className="cell-meta">{run?.state === 'running' ? 'Running now' : 'Preparing workspace'}</small>
+  </span>;
+  if (queued) return 'Queued';
+  if (run && ['failed', 'interrupted'].includes(run.state)) return <span className="cell-stack">
+    <strong>{runStateNames[run.state]}</strong><small className="cell-meta">{stageName(run.phase)}</small>
+  </span>;
+  return 'Idle';
+}
+
+function RunDetails({ row, close }) {
+  const dialog = useRef(null);
+  const run = row.run;
+  useEffect(() => {dialog.current.showModal();}, []);
+  return <dialog ref={dialog} onClose={close} aria-labelledby="run-heading" className="project-dialog run-dialog"><div className="stack">
+    <Heading id="run-heading" level="2" size="medium">Run activity for {row.repo}</Heading>
+    <BodyShort>{row.running ? 'Running now.' : 'Not running.'}
+      {run?.started_at && <> Started <time dateTime={run.started_at}>{moment(run.started_at)}</time>.</>}</BodyShort>
+    {run ? <>
+      <dl className="record-fields">
+        <div><dt>Stage</dt><dd>{stageName(run.phase)}</dd></div>
+        <div><dt>State</dt><dd>{runStateNames[run.state] || run.state}</dd></div>
+        {run.ts && <div><dt>Updated</dt><dd><time dateTime={run.ts}>{moment(run.ts)}</time></dd></div>}
+      </dl>
+      <Heading level="3" size="small">Stage history</Heading>
+      <ol className="run-timeline">{run.history.map((event, index) => <li key={`${event.ts || ''}:${index}`}>
+        <span>{stageName(event.phase)}</span>
+        <small>{runStateNames[event.state] || event.state}{event.ts ? ` · ${moment(event.ts)}` : ''}</small>
+      </li>)}</ol>
+    </> : <BodyShort>No scan stage has been recorded for this target yet. Start it with Run now, or wait for the scanner.</BodyShort>}
+    <div><Button variant="secondary" onClick={close}>Close</Button></div>
+  </div></dialog>;
+}
+
 function deletionSummary(repo, result) {
   const removed = result?.removed || {};
   const counts = [['records', 'record'], ['previews', 'preview'], ['patch_jobs', 'patch job']]
@@ -99,10 +148,12 @@ function Records({ data, busy, change, request, message }) {
   const [page, setPage] = useState(1);
   const [target, setTarget] = useState('');
   const [editing, setEditing] = useState(null);
+  const [inspecting, setInspecting] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const [deleteAttempt, setDeleteAttempt] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const edited = editing && data.projects.find(r => r.repo === editing && r.visibility !== 'Unlisted');
+  const inspected = inspecting && data.projects.find(r => r.repo === inspecting);
   const removedRow = deleting && data.projects.find(r => r.repo === deleting);
   const serviceDown = ['offline', 'unavailable'].includes(data.stages?.service);
   useEffect(() => {if (deleting && deleteAttempt && message?.error) setDeleteError(message.text);}, [deleting, deleteAttempt, message]);
@@ -134,7 +185,7 @@ function Records({ data, busy, change, request, message }) {
     {id: 'visibility', header: 'Public listing', bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'
       : <Switch className="visibility-switch" size="small" checked={r.visibility === 'Public'} disabled={busy} onChange={() => visibility(r)}>{r.visibility}</Switch>},
     {id: 'count', header: 'Findings', align: 'right'},
-    {id: 'running', header: 'Activity', bodyCell: r => r.running ? 'Running' : data.queued?.includes(r.repo) ? 'Queued' : 'Idle'},
+    {id: 'running', header: 'Activity', bodyCell: r => <Activity row={r} queued={data.queued?.includes(r.repo)}/>},
     {id: 'spend', header: 'Est. spend', align: 'right', bodyCell: r => Number.isFinite(r.spend) ? formatUsd(r.spend) : '—'},
     {id: 'actions', header: 'Actions', bodyCell: r => {
       const removed = r.visibility === 'Unlisted';
@@ -148,6 +199,7 @@ function Records({ data, busy, change, request, message }) {
               aria-label={`More actions for ${r.repo}`} icon={<MenuElipsisVerticalIcon aria-hidden/>}/>
           </ActionMenu.Trigger>
           <ActionMenu.Content align="end">
+            {(r.run || r.running || data.queued?.includes(r.repo)) && <ActionMenu.Item onSelect={() => setInspecting(r.repo)}>Run details</ActionMenu.Item>}
             {removed ? <ActionMenu.Item variant="danger" onSelect={() => startDelete(r.repo)}>Delete permanently</ActionMenu.Item> : <>
               <ActionMenu.Item onSelect={() => setEditing(r.repo)}>Overrides</ActionMenu.Item>
               <ActionMenu.Item variant="danger" onSelect={() => {if (confirm(`Remove ${r.repo} from the pool? Saved findings and settings will be kept.`)) updatePool(r.repo, 'remove');}}>Remove</ActionMenu.Item>
@@ -175,6 +227,7 @@ function Records({ data, busy, change, request, message }) {
       <TextField className="grow" label="Add a target" placeholder="owner/repository" description="Enter a repository or GitHub URL. New targets start private; restored targets keep their visibility." value={target} onChange={e => setTarget(e.target.value)} required/>
       <Button type="submit" disabled={busy || !target.trim()}>Add target</Button></form>}
     {edited && <ProjectSettings row={edited} data={data} busy={busy} change={change} close={() => setEditing(null)}/>}
+    {inspected && <RunDetails row={inspected} close={() => setInspecting(null)}/>}
     {removedRow && <Modal open onClose={closeDelete} aria-labelledby="delete-heading">
       <Modal.Header><Heading id="delete-heading" level="2" size="medium">Permanently delete {removedRow.repo}?</Heading></Modal.Header>
       <Modal.Body><div className="stack">
