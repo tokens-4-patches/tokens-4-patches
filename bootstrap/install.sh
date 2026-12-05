@@ -155,14 +155,26 @@ printf 'Patch runtime: %s (1.19.6)\n' "$runtime"
 # Running shells and systemd may open the launcher during a redeploy.
 # Publish a complete copy with a rename instead of rewriting the live file.
 new_launcher=$(mktemp "$destination/.t4p.XXXXXXXX")
-trap 'rm -f -- "$new_launcher"' EXIT
+journal_args=()
+cleanup() {
+  local rc=$?
+  rm -f -- "$new_launcher"
+  if (( rc != 0 && ${#journal_args[@]} )); then
+    printf 'Service logs from this deployment:\n' >&2
+    journalctl "${journal_args[@]}" >&2 || true
+  fi
+}
+trap cleanup EXIT
 install -m 700 -- "$root/t4p" "$new_launcher"
 mv -fT -- "$new_launcher" "$destination/t4p"
 for folder in scripts dashboard review web; do
   install -d -m 700 -- "$destination/$folder"
   for file in "$root/$folder"/*; do
     case $file in
-      *.py|*.sh|*/patch-agent.md|*.html|*.css|*.js) install -m 600 -- "$file" "$destination/$folder/" ;;
+      # The scanner loop executes the runner scripts directly, so they keep
+      # their executable bit. Everything else is run through an interpreter.
+      *.sh) install -m 700 -- "$file" "$destination/$folder/" ;;
+      *.py|*/patch-agent.md|*.html|*.css|*.js) install -m 600 -- "$file" "$destination/$folder/" ;;
     esac
   done
 done

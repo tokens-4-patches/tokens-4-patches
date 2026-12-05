@@ -76,7 +76,7 @@ run_cycle() {
   write_state running 0
 
   rc=0
-  ( cd "$ROOT" && JOBS="$jobs" T4P_CYCLE_QUEUE_FILE="$STATE/cycle-queue.json" "$APP/scripts/scan_cycle.sh" "$phases" ) || rc=$?
+  ( cd "$ROOT" && JOBS="$jobs" T4P_CYCLE_QUEUE_FILE="$STATE/cycle-queue.json" bash "$APP/scripts/scan_cycle.sh" "$phases" ) || rc=$?
   last_exit=$rc
   if (( rc == UNAVAILABLE )); then
     warn "the cycle could not start: a required tool, Docker or a provider API key is unavailable"
@@ -118,7 +118,7 @@ run_requested() {
       && mv -f "$STATE/cycle-queue.json.tmp" "$STATE/cycle-queue.json"
     write_state running 0
     rc=0
-    T4P_USE_TARGET_PHASES=1 "$APP/scripts/scan_target.sh" "$slug" "$phases" >>"$RUNS_DIR/runner.log" 2>&1 || rc=$?
+    T4P_USE_TARGET_PHASES=1 bash "$APP/scripts/scan_target.sh" "$slug" "$phases" >>"$RUNS_DIR/runner.log" 2>&1 || rc=$?
     log "manual run of $slug finished (exit $rc)"
   done
 }

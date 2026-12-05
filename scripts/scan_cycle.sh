@@ -33,7 +33,7 @@ for index in "${!repos[@]}"; do
     write_queue "${repos[@]:$((index + 1))}" || warn "could not update cycle queue"
     continue
   fi
-  T4P_USE_TARGET_PHASES=1 "$APP/scripts/scan_target.sh" "$slug" "$phases" >>"$RUNS_DIR/runner.log" 2>&1 &
+  T4P_USE_TARGET_PHASES=1 bash "$APP/scripts/scan_target.sh" "$slug" "$phases" >>"$RUNS_DIR/runner.log" 2>&1 &
   write_queue "${repos[@]:$((index + 1))}" || warn "could not update cycle queue"
   running=$(( running + 1 ))
   if (( running >= jobs )); then

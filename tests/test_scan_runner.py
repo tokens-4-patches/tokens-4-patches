@@ -226,8 +226,8 @@ with open(os.environ["CATALOG_LOG"], "a") as log:
         shutil.copytree(SCRIPTS, app / 'scripts')
         cycle_log = self.home / 'cycle.log'
         # Stand in for a cycle so the scheduler's own behaviour stays visible.
+        # Left without an executable bit: the loop invokes it through bash.
         (app / 'scripts/scan_cycle.sh').write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$CYCLE_LOG"\nexit "${CYCLE_EXIT:-0}"\n')
-        (app / 'scripts/scan_cycle.sh').chmod(0o755)
         (self.root / 'config/repos.txt').write_text('acme/web\n')
         schedule = self.root / 'config/schedule.json'
         loop = ['bash', str(app / 'scripts/scan_loop.sh')]
@@ -281,9 +281,9 @@ with open(os.environ["CATALOG_LOG"], "a") as log:
         app = self.home / 'app'
         shutil.copytree(SCRIPTS, app / 'scripts')
         run_log = self.home / 'target.log'
+        # Left without an executable bit: the loop invokes it through bash.
         (app / 'scripts/scan_target.sh').write_text(
             '#!/bin/sh\nIFS="|"\nprintf \'%s\\n\' "$T4P_USE_TARGET_PHASES|$*" >> "$RUN_LOG"\n')
-        (app / 'scripts/scan_target.sh').chmod(0o755)
         (self.root / 'config/repos.txt').write_text('owner/project\n')
         (self.root / 'config/schedule.json').write_text(json.dumps({'enabled': False}))
         requests = self.root / 'state/run-now'
