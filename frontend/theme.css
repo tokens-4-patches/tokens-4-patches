@@ -5,7 +5,7 @@ body { margin: 0; }
   min-height: 100vh;
   background: var(--ax-bg-default);
   color: var(--ax-text-neutral);
-  --content-width: 74rem;
+  --content-width: 90rem;
   --page-gutter: clamp(1rem, 4vw, 3rem);
 }
 
@@ -88,6 +88,7 @@ body { margin: 0; }
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: var(--ax-space-16); }
 .table-actions { display: flex; align-items: center; gap: var(--ax-space-8); white-space: nowrap; }
 .table-actions > button { flex-shrink: 0; }
+.timestamp { white-space: nowrap; }
 .visibility-switch { white-space: nowrap; }
 .delete-list { margin: 0; padding-inline-start: 1.25rem; }
 .delete-list li + li { margin-top: var(--ax-space-4); }
@@ -95,6 +96,8 @@ body { margin: 0; }
 .settings-accordion .panel:last-child { margin-bottom: 0; }
 .target-actions { justify-content: flex-end; }
 .aksel-data-grid { min-width: 0; }
+.data-grid .aksel-data-table__column-header[data-cell-type="action"],
+.data-grid .aksel-data-table__cell[data-cell-type="action"] { width: 3.5rem !important; }
 .grid-date { white-space: nowrap; }
 .toolbar { display: flex; align-items: center; gap: var(--ax-space-12) var(--ax-space-24); flex-wrap: wrap; margin-bottom: var(--ax-space-16); }
 .toolbar .search { flex: 1 1 12rem; max-width: 22rem; }

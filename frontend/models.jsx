@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BodyShort, Select, UNSAFE_Combobox } from '@navikt/ds-react';
 import Fuse from 'fuse.js';
+import { Timestamp } from './shared';
 
 // Mirrors scripts/providers.py.
 export const providers = [
@@ -120,13 +121,13 @@ export function ModelCatalogStatus() {
   const parts = providers.flatMap(provider => {
     const entry = catalog.providers?.[provider.id];
     if (!entry) return [];
-    if (entry.models.length) return [`${provider.label}: ${entry.models.length.toLocaleString()} models, updated ${updated(entry.fetched_at)}${entry.error ? ' (refresh failed; retrying automatically)' : ''}`];
-    if (entry.waiting_for_key) return [`${provider.label}: no key, so its models are not listed`];
-    if (entry.error) return [`${provider.label}: ${entry.error} You can still type a model ID.`];
-    return [`${provider.label}: waiting for the scanner service to load its models`];
+    if (entry.models.length) return [<span key={provider.id}>{provider.label}: {entry.models.length.toLocaleString()} models, updated <Timestamp value={entry.fetched_at}>{updated(entry.fetched_at)}</Timestamp>{entry.error ? ' (refresh failed; retrying automatically)' : ''}</span>];
+    if (entry.waiting_for_key) return [<span key={provider.id}>{provider.label}: no key, so its models are not listed</span>];
+    if (entry.error) return [<span key={provider.id}>{provider.label}: {entry.error} You can still type a model ID.</span>];
+    return [<span key={provider.id}>{provider.label}: waiting for the scanner service to load its models</span>];
   });
   const text = error ? `Model lists are unavailable: ${error} You can still type a model ID.`
-    : parts.length ? `The scanner service refreshes these lists about once a day. ${parts.join(' · ')}` : 'No model lists yet. The scanner service loads them when it runs; you can still type a model ID.';
+    : parts.length ? <>The scanner service refreshes these lists about once a day. {parts.map((part, index) => <React.Fragment key={index}>{index ? ' · ' : ''}{part}</React.Fragment>)}</> : 'No model lists yet. The scanner service loads them when it runs; you can still type a model ID.';
   return <BodyShort size="small" className="muted model-catalog-status" role="status">{text}</BodyShort>;
 }
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Alert, BodyShort, Button, Dialog, Heading, Link, Provider } from "@navikt/ds-react";
+import { Alert, BodyShort, Button, Dialog, Heading, Link, Provider, Tag } from "@navikt/ds-react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { en } from "@navikt/ds-react/locales";
 import "@navikt/ds-css";
@@ -49,13 +49,61 @@ export const formatUsd = amount => usd.format(amount);
 const formatTokens = value => compact.format(value || 0);
 const DAY = 86400;
 
+function timestampDate(value) {
+  if (value instanceof Date) return value;
+  if (typeof value === "number") return new Date(value);
+  return new Date(String(value ?? ""));
+}
+
+/** Local, human-readable text and the matching ISO instant for a timestamp. */
+export function timestampText(value, options = {}) {
+  const date = timestampDate(value);
+  if (Number.isNaN(date.getTime())) return String(value ?? "");
+  return date.toLocaleString(undefined, {
+    dateStyle: options.dateStyle || "medium",
+    timeStyle: options.timeStyle || "short",
+  });
+}
+
+export function Timestamp({ value, children, className = "", ...options }) {
+  const date = timestampDate(value);
+  if (Number.isNaN(date.getTime())) {
+    return <span className={className}>{children ?? String(value ?? "")}</span>;
+  }
+  const iso = date.toISOString();
+  return <time className={`timestamp ${className}`.trim()} dateTime={iso} title={iso}>
+    {children ?? timestampText(date, options)}
+  </time>;
+}
+
+// Review, finding and patch states share a small vocabulary so tables and
+// detail panels do not grow separate colour mappings.
+const STATUS_TONES = {
+  open: "info", submitted: "success", in_flight: "info", uncertain: "warning",
+  blocked: "danger", irrelevant: "neutral",
+  PENDING: "warning", CONFIRMED: "success", EXPLOITED: "danger",
+  REJECTED: "neutral", DUPLICATE: "neutral",
+  Pending: "warning", Confirmed: "success", Exploited: "danger",
+  Rejected: "neutral", Duplicate: "neutral",
+  draft: "info", published: "success", closed: "neutral",
+  preparing: "info", proposal_ready: "info", needs_review: "warning",
+  retryable_error: "warning", revision_failed: "danger", revising: "info",
+  publishing: "info", pull_request_opened: "info", pull_request_merged: "success",
+  pull_request_closed: "neutral", advisory_closed: "neutral",
+};
+
+export function StatusTag({ value, label, tone, size = "small", className = "" }) {
+  return <Tag size={size} variant="moderate" data-color={tone || STATUS_TONES[value] || "neutral"}
+    className={className}>{label || value || "Unknown"}</Tag>;
+}
+
 function UsageTooltip({ active, payload, metric }) {
   if (!active || !payload?.length) return null;
   const row = payload[0].payload;
   const items = payload.filter(item => Number(item.value) > 0);
   if (!items.length) return null;
   return <div className="usage-tooltip">
-    <strong>{new Date(row.ts * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</strong>
+    <strong><Timestamp value={row.ts * 1000}/></strong>
     <ul>{items.map(item => {
       const detail = row.details[item.dataKey];
       return <li key={item.dataKey}>

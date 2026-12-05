@@ -1,14 +1,14 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Alert, BodyShort, Heading } from "@navikt/ds-react";
-import { Shell, PageIntro, Panel, SpendTotal, formatUsd } from "./shared";
+import { Shell, PageIntro, Panel, SpendTotal, Timestamp, formatUsd } from "./shared";
 import { compareGridRows, FilterableGrid, gridDefaults } from "./grid";
 
 const projectKey = item => item.repo;
 const columns = [
-  { id: "repo", header: "Project", isRowHeader: true, isSortable: true, bodyCell: item => item.repo },
-  { id: "position", header: "Scan order", isSortable: true, align: "right", bodyCell: item => item.order },
-  { id: "cost", header: "Estimated spend", isSortable: true, align: "right", bodyCell: item => item.cost == null ? item.spendAvailable ? "No recorded spend" : "Unavailable" : formatUsd(item.cost) },
+  { id: "repo", header: "Project", isRowHeader: true, isSortable: true, width: { defaultValue: 320 }, bodyCell: item => item.repo },
+  { id: "position", header: "Scan order", isSortable: true, align: "right", width: { defaultValue: 160 }, bodyCell: item => item.order },
+  { id: "cost", header: "Estimated spend", isSortable: true, align: "right", width: { defaultValue: 240 }, bodyCell: item => item.cost == null ? item.spendAvailable ? "No recorded spend" : "Unavailable" : formatUsd(item.cost) },
 ];
 const defaultSettings = gridDefaults(columns);
 
@@ -45,7 +45,7 @@ function NextScan({ cycle, loading, loaded }) {
     : !loaded ? "Schedule unavailable."
     : !scheduled ? (status === "disabled" ? "Automatic scanning is off."
       : status === "offline" ? "The scheduler is offline." : "Schedule unavailable.")
-    : remaining ? `Scheduled for ${new Date(next).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`
+    : remaining ? <>Scheduled for <Timestamp value={next}/></>
     : "Due now.";
   return <div className="cycle-timing">
     <div className="scan-countdown" role="timer" aria-label="Time until next scan">
@@ -126,7 +126,7 @@ function StatusPage() {
       {data && !poolAvailable && <Alert variant="warning" size="small">Project pool is unavailable.</Alert>}
       <FilterableGrid label="Projects" data={rows} columns={columns} getRowId={projectKey} defaultSettings={defaultSettings}
         query={query} onQueryChange={setQuery} isLoading={loading}
-        tableProps={{ layout: "auto", sorting: { sortOrder, onSortOrderChange: setSortOrder },
+        tableProps={{ layout: "fixed", sorting: { sortOrder, onSortOrderChange: setSortOrder },
           loadingContent: { variant: "content", content: <Working>Loading projects</Working> },
           emptyContent: !data ? "Projects unavailable." : pool.size ? "No matching projects." : "No projects to show." }} />
     </Panel>

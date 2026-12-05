@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ActionMenu, Accordion, Alert, BodyShort, Button, Dialog, Heading, Link, Pagination, Select, Switch, TextField } from '@navikt/ds-react';
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
-import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, formatUsd } from './shared';
+import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
 import { StageCards, stageNames } from './stages';
 import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ModelProviderStatus } from './models';
@@ -20,6 +20,13 @@ const blockedNames = {
   lookup_failed: 'Private vulnerability reporting is disabled, and the reporting channel could not be checked.',
 };
 const idFor = row => findingsPage ? `${row.repo}#${row.id}` : row.repo;
+const closedReviews = new Set(['submitted', 'irrelevant']);
+const closedStates = new Set(['Rejected', 'Duplicate']);
+const closedGithub = new Set(['published', 'closed']);
+const closedPatches = new Set(['pull_request_merged', 'pull_request_closed', 'advisory_closed']);
+const findingStates = { Pending: 'Pending', Confirmed: 'Confirmed', Exploited: 'Exploited', Rejected: 'Rejected', Duplicate: 'Duplicate' };
+const activeFinding = row => !closedReviews.has(row.review) && !closedStates.has(row.state)
+  && !closedGithub.has(row.github) && !closedPatches.has(row.patch);
 
 function storedToken() {
   try {
@@ -80,6 +87,12 @@ function Submission({ item, request, change, busy }) {
   </section>;
 }
 
+function detailValue(key, value) {
+  if (key === 'created_at' || key === 'updated_at') return <Timestamp value={value}/>;
+  if (key === 'github' || key === 'patch') return <StatusTag value={value}/>;
+  return value;
+}
+
 function FindingDetail({ item, change, busy, request }) {
   const fields = [['Severity', 'severity'], ['Confidence', 'confidence'], ['Category', 'category'], ['CWE', 'cwe'], ['Language', 'language'],
     ['Created', 'created_at'], ['Updated', 'updated_at'], ['GitHub', 'github'], ['Patch', 'patch']];
@@ -87,7 +100,7 @@ function FindingDetail({ item, change, busy, request }) {
   return <div className="detail-body">
     <Heading level="3" size="small">{item.id}: {item.title}</Heading>
     {['summary', 'remediation idea'].map(key => item[key] && <section key={key}><strong>{key === 'summary' ? 'Summary' : 'Remediation idea'}</strong><BodyShort className="report-text">{item[key]}</BodyShort></section>)}
-    <dl className="record-fields">{fields.map(([label, key]) => item[key] && <div key={key}><dt>{label}</dt><dd>{item[key]}</dd></div>)}</dl>
+    <dl className="record-fields">{fields.map(([label, key]) => item[key] && <div key={key}><dt>{label}</dt><dd>{detailValue(key, item[key])}</dd></div>)}</dl>
     {item.advisory && <ExternalLink href={`https://github.com/${item.repo}/security/advisories/${item.advisory}`}>{item.advisory}</ExternalLink>}
     {item.pull && <ExternalLink href={item.pull}>Open patch pull request</ExternalLink>}
     {['open', 'irrelevant'].includes(item.review) && <div><Button size="small" variant="secondary" disabled={busy} onClick={() => change('/api/review', {repo: item.repo, id: item.id, decision}, `${item.id}: ${reviewNames[decision]}`)}>{decision === 'open' ? 'Restore to open' : 'Mark irrelevant'}</Button></div>}
@@ -135,11 +148,6 @@ function stageName(phase) {
 
 const resumePoint = run => run?.phase ? stageName(run.phase) : 'the start of the run';
 
-function moment(value) {
-  const when = new Date(value);
-  return Number.isNaN(when.getTime()) ? value : when.toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'medium'});
-}
-
 function Activity({ row, queued }) {
   const run = row.run;
   if (row.running) return <span className="cell-stack">
@@ -167,7 +175,7 @@ function RunDetails({ row, busy, change, close }) {
         <Dialog.Description>{row.running ? 'This run is active now.' : 'This run is not currently active.'}</Dialog.Description>
       </Dialog.Header>
       <Dialog.Body><div className="stack">
-        {run?.started_at && <BodyShort size="small" className="muted">Started <time dateTime={run.started_at}>{moment(run.started_at)}</time></BodyShort>}
+        {run?.started_at && <BodyShort size="small" className="muted">Started <Timestamp value={run.started_at}/></BodyShort>}
         {run ? <>
           <dl className="record-fields">
             <div><dt>Stage</dt><dd>
@@ -176,12 +184,12 @@ function RunDetails({ row, busy, change, close }) {
                 : stageName(run.phase)}
             </dd></div>
             <div><dt>State</dt><dd>{runStateNames[run.state] || run.state}</dd></div>
-            {run.ts && <div><dt>Updated</dt><dd><time dateTime={run.ts}>{moment(run.ts)}</time></dd></div>}
+            {run.ts && <div><dt>Updated</dt><dd><Timestamp value={run.ts}/></dd></div>}
           </dl>
           <Heading level="3" size="small">Stage history</Heading>
           <ol className="run-timeline">{run.history.map((event, index) => <li key={`${event.ts || ''}:${index}`}>
             <span>{stageName(event.phase)}</span>
-            <small>{runStateNames[event.state] || event.state}{event.ts ? ` · ${moment(event.ts)}` : ''}</small>
+            <small>{runStateNames[event.state] || event.state}{event.ts ? <> · <Timestamp value={event.ts}/></> : ''}</small>
           </li>)}</ol>
         </> : <BodyShort>No scan stage has been recorded for this target yet. Start it with Run now, or wait for the scanner.</BodyShort>}
       </div></Dialog.Body>
@@ -204,7 +212,7 @@ function deletionSummary(repo, result) {
 
 function Records({ data, busy, change, request, message }) {
   const [query, setQuery] = useState(() => new URLSearchParams(location.search).get('project') || '');
-  const [filter, setFilter] = useState('');
+  const [filter, setFilter] = useState('active');
   const [sortOrder, setSort] = useState([{columnId: findingsPage ? 'created_at' : 'repo', direction: findingsPage ? 'desc' : 'asc'}]);
   const [expanded, setExpanded] = useState([]);
   const [page, setPage] = useState(1);
@@ -245,19 +253,22 @@ function Records({ data, busy, change, request, message }) {
     if (await change('/api/targets', {repo, action: 'delete'}, result => deletionSummary(repo, result))) closeDelete();
   }
   const columns = findingsPage ? [
-    {id: 'title', header: 'Finding', isRowHeader: true, bodyCell: r => <span className="cell-stack"><strong>{r.title}</strong><small>{r.id}</small></span>},
-    {id: 'repo', header: 'Project'}, {id: 'state', header: 'Status'},
-    {id: 'review', header: 'Review', bodyCell: r => reviewNames[r.review]}, {id: 'created_at', header: 'Created', bodyCell: r => r.created_at?.slice(0, 10) || 'Unknown'},
+    {id: 'title', header: 'Finding', isRowHeader: true, width: {defaultValue: 360}, bodyCell: r => <span className="cell-stack"><strong>{r.title}</strong><small>{r.id}</small></span>},
+    {id: 'repo', header: 'Project', width: {defaultValue: 220}},
+    {id: 'state', header: 'Status', width: {defaultValue: 130}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
+    {id: 'review', header: 'Review', width: {defaultValue: 140}, bodyCell: r => <StatusTag value={r.review} label={reviewNames[r.review] || r.review}/>},
+    {id: 'created_at', header: 'Created', align: 'right', width: {defaultValue: 160},
+      bodyCell: r => r.created_at ? <Timestamp value={r.created_at}/> : 'Unknown'},
   ] : [
-    {id: 'repo', header: 'Project', isRowHeader: true, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
-    {id: 'visibility', header: 'Public listing', bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'
+    {id: 'repo', header: 'Project', isRowHeader: true, width: {defaultValue: 280}, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
+    {id: 'visibility', header: 'Public listing', width: {defaultValue: 190}, bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'
       : <Switch className="visibility-switch" size="small" checked={r.visibility === 'Public'} disabled={busy} onChange={() => visibility(r)}>{r.visibility}</Switch>},
-    {id: 'count', header: 'Findings', align: 'right'},
-    {id: 'running', header: 'Activity', bodyCell: r => <Activity row={r} queued={data.queued?.includes(r.repo)}/>},
-    {id: 'spend', header: 'Est. spend', align: 'right', bodyCell: r => Number.isFinite(r.spend) ? formatUsd(r.spend) : '—'},
-    {id: 'actions', header: 'Actions', bodyCell: r => {
+    {id: 'count', header: 'Findings', align: 'right', width: {defaultValue: 110}},
+    {id: 'running', header: 'Activity', width: {defaultValue: 210}, bodyCell: r => <Activity row={r} queued={data.queued?.includes(r.repo)}/>},
+    {id: 'spend', header: 'Est. spend', align: 'right', width: {defaultValue: 150}, bodyCell: r => Number.isFinite(r.spend) ? formatUsd(r.spend) : '—'},
+    {id: 'actions', header: 'Actions', align: 'right', width: {defaultValue: 260}, bodyCell: r => {
       const removed = r.visibility === 'Unlisted';
-      return <div className="table-actions">
+      return <div className="table-actions target-actions">
         {removed ? <Button size="small" variant="secondary" disabled={busy} onClick={() => updatePool(r.repo, 'add')}>Restore target</Button>
           : <Button size="small" variant="secondary" disabled={busy || r.running || data.queued?.includes(r.repo) || serviceDown}
             onClick={() => {if (confirm(`Run ${r.repo} now with its saved phases? Each phase uses its saved model.`)) change('/api/run', {repo: r.repo}, `${r.repo} queued. The scanner service picks it up within about ten seconds.`);}}>Run now</Button>}
@@ -280,7 +291,9 @@ function Records({ data, busy, change, request, message }) {
   ];
   const gridColumns = columns.map(c => ({bodyCell: r => r[c.id], isSortable: c.id !== 'actions', ...c}));
   const search = query.trim().toLowerCase();
-  const rows = (findingsPage ? data.findings : data.projects).filter(r => (!filter || r.review === filter) && [r.repo, r.title, r.id].some(v => v?.toLowerCase().includes(search)))
+  const statusMatches = r => filter === 'all'
+    || (filter === 'active' ? activeFinding(r) : r.review === filter || r.state === filter);
+  const rows = (findingsPage ? data.findings : data.projects).filter(r => statusMatches(r) && [r.repo, r.title, r.id].some(v => v?.toLowerCase().includes(search)))
     .sort((a, b) => compareGridRows(a, b, sortOrder, r => r, idFor));
   const pages = Math.max(1, Math.ceil(rows.length / 20));
   const current = Math.min(page, pages);
@@ -288,8 +301,13 @@ function Records({ data, busy, change, request, message }) {
   const detailsPanel = {expandedRowIds: expanded, onExpandedRowIdsChange: setExpanded, getContent: item => <FindingDetail key={idFor(item)} item={item} busy={busy} change={change} request={request}/>};
   return <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'} action={!findingsPage && <SpendTotal amount={data.total_spend_usd}/>}>
     <FilterableGrid label={label} className={findingsPage ? undefined : 'project-grid'} query={query} onQueryChange={q => {setQuery(q); setPage(1);}} data={rows.slice((current - 1) * 20, current * 20)} columns={gridColumns}
-      filters={findingsPage && <Select size="small" label="Review decision" hideLabel value={filter} onChange={e => {setFilter(e.target.value); setPage(1);}}><option value="">All decisions</option>{Object.entries(reviewNames).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</Select>}
-      defaultSettings={gridDefaults(gridColumns)} getRowId={idFor} tableProps={{layout: 'auto', sorting: {sortOrder, onSortOrderChange: value => {setSort(value); setPage(1);}}, ...(findingsPage && {detailsPanel}), emptyContent: `No matching ${label.toLowerCase()}.`}} />
+      filters={findingsPage && <Select size="small" label="Status" hideLabel value={filter} onChange={e => {setFilter(e.target.value); setPage(1);}}>
+        <option value="active">Active findings</option>
+        <option value="all">All statuses</option>
+        <optgroup label="Review">{Object.entries(reviewNames).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</optgroup>
+        <optgroup label="Finding state">{Object.entries(findingStates).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</optgroup>
+      </Select>}
+      defaultSettings={gridDefaults(gridColumns)} getRowId={idFor} tableProps={{layout: 'fixed', sorting: {sortOrder, onSortOrderChange: value => {setSort(value); setPage(1);}}, ...(findingsPage && {detailsPanel}), emptyContent: `No matching ${label.toLowerCase()}.`}} />
     {pages > 1 && <Pagination className="findings-pagination" page={current} count={pages} onPageChange={setPage} srHeading={{tag: 'h2', text: 'Record pages'}} />}
     {!findingsPage && serviceDown && <BodyShort size="small" className="muted table-note">The scanner service is not running, so targets cannot be started from here. Start it with: systemctl --user start tokens-4-patches-scan.service</BodyShort>}
     {!findingsPage && <form className="form-row add-target" onSubmit={async e => {e.preventDefault(); if (await updatePool(target.trim(), 'add')) setTarget('');}}>

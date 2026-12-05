@@ -2,6 +2,11 @@ import React from "react";
 import { Search } from "@navikt/ds-react";
 import { DataGrid } from "@navikt/ds-react/PREVIEW/DataGrid";
 
+// The only module that talks to Aksel's DataGrid. Pages describe columns and
+// rows; this molecule owns the toolbar, sizing, resizing and overall layout.
+const DEFAULT_COLUMN_WIDTH = 140;
+const EXPANSION_CELL_WIDTH = 56; // keep in sync with the action-cell width in theme.css
+
 export const gridDefaults = columns => ({
   rowDensity: "standard",
   textSize: "small",
@@ -11,17 +16,28 @@ export const gridDefaults = columns => ({
   columnDisplay: columns.map(column => ({ id: column.id, visible: column.isRowHeader || column.id === "actions" ? "always" : true })),
 });
 
+function columnWidth(column) {
+  const width = column.width?.defaultValue;
+  return typeof width === "number" && Number.isFinite(width) && width > 0 ? width : DEFAULT_COLUMN_WIDTH;
+}
+
 // Size one column from the scroll container and the other columns' defaults.
-// Aksel switches a resized column to a fixed width and handles any overflow.
+// The last column reaches the visible edge on first render; Aksel switches a
+// resized column to a fixed width and lets the table overflow when needed.
 export function fitGridColumn(columns, id, reservedWidth = 0) {
-  const otherWidths = columns.reduce((sum, column) => sum + (column.id === id ? 0 : column.width.defaultValue), 0);
+  const otherWidths = columns.reduce((sum, column) => sum + (column.id === id ? 0 : columnWidth(column)), 0);
   return columns.map(column => column.id === id ? {
     ...column,
     width: {
       ...column.width,
-      defaultValue: `max(${column.width.defaultValue / 16}rem, calc(100cqi - ${otherWidths / 16}rem - ${reservedWidth + 1}px))`,
+      defaultValue: `max(${columnWidth(column) / 16}rem, calc(100cqi - ${otherWidths / 16}rem - ${reservedWidth + 1}px))`,
     },
-  } : column);
+  } : { ...column, width: column.width || { defaultValue: DEFAULT_COLUMN_WIDTH } });
+}
+
+export function fitLastColumn(columns, reservedWidth = 0) {
+  const last = columns[columns.length - 1];
+  return last ? fitGridColumn(columns, last.id, reservedWidth) : columns;
 }
 
 // DataGrid exposes sort controls but intentionally leaves sorting to the app.
@@ -38,9 +54,12 @@ export function compareGridRows(a, b, sortOrder, values, key) {
   return key(a).localeCompare(key(b));
 }
 
-export function FilterableGrid({ label, query, onQueryChange, filters, tableProps, ...gridProps }) {
+export function FilterableGrid({ label, query, onQueryChange, filters, tableProps = {}, columns, className = "", ...gridProps }) {
   const filterLabel = `Filter ${label.toLowerCase()}`;
-  return <DataGrid {...gridProps}>
+  const sizedColumns = tableProps.layout === "auto"
+    ? columns
+    : fitLastColumn(columns, tableProps.detailsPanel ? EXPANSION_CELL_WIDTH : 0);
+  return <DataGrid {...gridProps} columns={sizedColumns} className={`data-grid ${className}`.trim()}>
     <div className="toolbar">
       <Search className="search" size="small" variant="simple" label={filterLabel} hideLabel
         placeholder={filterLabel} clearButtonLabel="Clear filter" value={query} onChange={onQueryChange} />
