@@ -342,34 +342,37 @@ def matching_agent(entry, job):
     return True
 
 
-def find_agent_dir(state, job):
+def find_agent_dir(state, job, directory=None):
     custom = job.get("agent_dir")
     if isinstance(custom, str) and custom:
         entry = Path(custom)
         if entry.is_absolute() and matching_agent(entry, job):
             return entry
-    root = state / "patch-agents"
-    try:
-        entries = list(root.iterdir())
-    except OSError:
-        return None
+    roots = [state / "patch-agents"]
+    if directory is not None:
+        roots.append(Path(directory) / "patch-agents")
     candidates = []
-    for entry in entries:
-        if not JOB_NAME.fullmatch(entry.name) or not matching_agent(entry, job):
-            continue
-        workspace = entry / "workspace"
-        artifacts = [workspace / name for name in ("proposal.json", "proposal.previous.json")]
+    for root in dict.fromkeys(roots):
         try:
-            artifact = next(path for path in artifacts if not path.is_symlink() and path.is_file())
-            candidates.append((artifact.stat().st_mtime, entry))
-        except (OSError, StopIteration):
+            entries = list(root.iterdir())
+        except OSError:
             continue
+        for entry in entries:
+            if not JOB_NAME.fullmatch(entry.name) or not matching_agent(entry, job):
+                continue
+            workspace = entry / "workspace"
+            artifacts = [workspace / name for name in ("proposal.json", "proposal.previous.json")]
+            try:
+                artifact = next(path for path in artifacts if not path.is_symlink() and path.is_file())
+                candidates.append((artifact.stat().st_mtime, entry))
+            except (OSError, StopIteration):
+                continue
     return max(candidates, default=(None, None))[1]
 
 
-def recover(state, job):
+def recover(state, job, directory=None):
     """Undo a revision that was interrupted before its status was recorded."""
-    agent_dir = find_agent_dir(state, job)
+    agent_dir = find_agent_dir(state, job, directory)
     if agent_dir is None:
         return False
     workspace = agent_dir / "workspace"
@@ -485,7 +488,7 @@ def queue_reply(token, job, items, me, directory, reply, files, revision, surfac
 def publish_pending(state, directory, job, token, dry_run, items=None, me=None, surface="advisory"):
     if dry_run:
         return {"job": directory.name, "status": "would_publish"}
-    agent_dir = find_agent_dir(state, job)
+    agent_dir = find_agent_dir(state, job, directory)
     if agent_dir is None:
         job.pop("pending_publish", None)
         job.update(status="revision_failed", step="The revised proposal is saved, but the draft PR was not updated.",
@@ -528,7 +531,7 @@ def process(state, directory, job, token, me, now, dry_run):
     if job.get("status") == "revising":
         if dry_run:
             return {"job": directory.name, "status": "revision_interrupted"}
-        if not recover(state, job):
+        if not recover(state, job, directory):
             return {"job": directory.name, "status": "revision_interrupted"}
         save_job(directory, job)
     terminal = terminal_state(token, job)
@@ -576,7 +579,7 @@ def process(state, directory, job, token, me, now, dry_run):
     surface = unseen[-1].get("surface", surface)
     if not settled:
         return {"job": directory.name, "status": "waiting", "comments": len(unseen)}
-    agent_dir = find_agent_dir(state, job)
+    agent_dir = find_agent_dir(state, job, directory)
     if agent_dir is None:
         return {"job": directory.name, "status": "no_proposal"}
     brief = load_json(agent_dir / "workspace/brief.json", MAX_BRIEF)

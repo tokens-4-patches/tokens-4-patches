@@ -6,6 +6,7 @@ import hashlib
 import re
 import sqlite3
 import time
+import urllib.error
 from contextlib import closing
 from pathlib import Path
 
@@ -77,6 +78,29 @@ def advisory_comments(token, repo, ghsa, api=None):
             if (saved := _comment(item, "advisory", "advisory")) is not None]
 
 
+def _graphql_comments(token, repo, number, api):
+    """Read PR conversation comments when the fork has Issues disabled."""
+    owner, name = repo.split("/", 1)
+    query = (
+        "query($owner:String!,$name:String!,$number:Int!){"
+        " repository(owner:$owner,name:$name){ pullRequest(number:$number){"
+        " comments(first:100){ nodes { databaseId body createdAt updatedAt author { login } } }"
+        " } } }"
+    )
+    data = api(token, "/graphql", {"query": query, "variables": {
+        "owner": owner, "name": name, "number": number}})
+    nodes = (((data or {}).get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+    comments = ((nodes.get("comments") or {}).get("nodes")) if isinstance(nodes, dict) else None
+    if not isinstance(comments, list):
+        return []
+    return [saved for item in comments
+            if (saved := _comment({
+                "id": item.get("databaseId"), "body": item.get("body"),
+                "user": {"login": (item.get("author") or {}).get("login")},
+                "created_at": item.get("createdAt"), "updated_at": item.get("updatedAt"),
+            }, "pr", "pr")) is not None]
+
+
 def pull_request_comments(token, job, api=None):
     api = api or github_rate.api_json
     number, fork = pull_number(job), job.get("fork")
@@ -84,8 +108,19 @@ def pull_request_comments(token, job, api=None):
         return []
     repo = fork["name"]
     collected = []
-    for path, channel in ((f"/repos/{repo}/issues/{number}/comments", "pr"),
-                          (f"/repos/{repo}/pulls/{number}/comments", "pr_review_comment"),
+    try:
+        issue = [saved for item in _pages(api, token, f"/repos/{repo}/issues/{number}/comments")
+                 if (saved := _comment(item, "pr", "pr")) is not None]
+    except urllib.error.HTTPError as exc:
+        # Temporary private forks usually have Issues disabled, which makes the
+        # issue-comments endpoint 404 even though the PR conversation exists.
+        if exc.code != 404:
+            exc.close()
+            raise
+        exc.close()
+        issue = _graphql_comments(token, repo, number, api)
+    collected.extend(issue)
+    for path, channel in ((f"/repos/{repo}/pulls/{number}/comments", "pr_review_comment"),
                           (f"/repos/{repo}/pulls/{number}/reviews", "pr_review")):
         collected.extend(saved for item in _pages(api, token, path)
                          if (saved := _comment(item, "pr", channel)) is not None)

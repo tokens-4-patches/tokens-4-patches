@@ -44,6 +44,25 @@ class PatchMessagesTest(unittest.TestCase):
                          [(1, "advisory", "advisory"), (2, "pr", "pr"),
                           (3, "pr", "pr_review_comment"), (4, "pr", "pr_review")])
 
+    def test_pull_request_conversation_falls_back_to_graphql_when_issues_are_disabled(self):
+        job = {"repo": self.repo, "ghsa": self.ghsa,
+               "fork": {"name": "owner/project-ghsa"},
+               "url": "https://github.com/owner/project-ghsa/pull/1"}
+
+        def api(token, path, payload=None):
+            if path.startswith("/repos/owner/project-ghsa/issues/"):
+                raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+            if path == "/graphql":
+                return {"data": {"repository": {"pullRequest": {"comments": {"nodes": [{
+                    "databaseId": 9, "body": "Please explain this.",
+                    "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
+                    "author": {"login": "maintainer"}}]}}}}}
+            return []
+
+        found = patch_messages.comments("token", job, api=api)
+        self.assertEqual([(item["id"], item["surface"], item["channel"]) for item in found],
+                         [(9, "pr", "pr")])
+
     def test_a_status_is_posted_only_once(self):
         calls = []
 

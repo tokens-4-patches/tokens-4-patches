@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from serve_review import make_server
+from serve_review import make_server, patch_jobs
 import github_credential
 import model_catalog
 import model_config
@@ -34,6 +34,25 @@ class FindingsReviewTest(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(thread.join)
         self.addCleanup(self.server.shutdown)
+
+    def test_patch_job_progress_is_available_to_the_admin_dashboard(self):
+        root = self.db.parent
+        jobs = root / 'jobs'
+        directory = jobs / ('a' * 64)
+        directory.mkdir(parents=True)
+        (directory / 'job.json').write_text(json.dumps({
+            'repo': 'owner/project', 'ghsa': 'GHSA-2345-6789-cfgh', 'status': 'revising',
+            'step': 'Applying maintainer feedback', 'revision': 2,
+            'url': 'https://github.com/owner/project-ghsa-2345-6789-cfgh/pull/1'}))
+        broken = jobs / ('b' * 64)
+        broken.mkdir()
+        (broken / 'job.json').write_text(json.dumps({'repo': 'owner/project', 'ghsa': 'bad', 'status': 'revising'}))
+        result = patch_jobs(jobs)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['status'], 'revising')
+        self.assertEqual(result[0]['step'], 'Applying maintainer feedback')
+        self.assertEqual(result[0]['revision'], 2)
+        self.assertTrue(result[0]['updated_at'].endswith('Z'))
 
     def request(self, method='GET', route='/', headers=None, body=None):
         with closing(http.client.HTTPConnection(*self.server.server_address, timeout=3)) as client:

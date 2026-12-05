@@ -213,6 +213,37 @@ function ProjectSettings({ row, data, busy, change, close }) {
 }
 
 const runStateNames = {running: 'Running', done: 'Finished', failed: 'Failed', interrupted: 'Interrupted'};
+const patchStatusNames = {
+  preparing: 'Preparing', publishing: 'Publishing', revising: 'Revising',
+  proposal_ready: 'Proposal ready', needs_review: 'Needs review',
+  retryable_error: 'Temporary error', revision_failed: 'Revision failed',
+  pull_request_opened: 'Draft PR open', pull_request_merged: 'Merged',
+  pull_request_closed: 'Closed', advisory_closed: 'Advisory closed',
+};
+const activePatch = new Set(['preparing', 'publishing', 'revising']);
+
+function PatchJobs({ jobs = [] }) {
+  if (!jobs.length) return null;
+  return <Panel title="Patch jobs" description="Private advisories the worker is preparing or watching.">
+    <ul className="patch-job-list">
+      {jobs.map(job => <li key={`${job.repo}#${job.ghsa}`}>
+        <div className="patch-job-main">
+          <ExternalLink href={`https://github.com/${job.repo}/security/advisories/${job.ghsa}`}>{job.ghsa}</ExternalLink>
+          <span className="muted">{job.repo}{Number.isInteger(job.revision) ? ` · revision ${job.revision}` : ''}</span>
+        </div>
+        <div className="patch-job-state">
+          <StatusTag value={job.status} label={patchStatusNames[job.status] || job.status}/>
+          {activePatch.has(job.status) && <span className="spinner" aria-hidden="true"/>}
+          <span className="patch-job-step">{job.step || patchStatusNames[job.status] || job.status}</span>
+        </div>
+        <div className="patch-job-meta">
+          {job.url && <ExternalLink href={job.url}>Draft PR</ExternalLink>}
+          <Timestamp value={job.updated_at} compact/>
+        </div>
+      </li>)}
+    </ul>
+  </Panel>;
+}
 
 function stageName(phase) {
   if (!phase) return 'Preparing workspace';
@@ -481,7 +512,8 @@ function Desk() {
   }
   useEffect(() => {if (storedToken()) refresh();}, []);
   useEffect(() => {
-    if (!data || busy || !(data.queued?.length || data.projects?.some(p => p.running))) return;
+    if (!data || busy || !(data.queued?.length || data.projects?.some(p => p.running)
+        || data.patch_jobs?.some(job => activePatch.has(job.status)))) return;
     const timer = setInterval(async () => {
       try {setData(await request('/api/inventory'));}
       catch (error) {setMessage({error: true, text: error.message});}
@@ -496,7 +528,7 @@ function Desk() {
       action={data && <div className="table-actions"><Button variant="secondary" loading={busy} onClick={() => refresh()}>Refresh</Button><Button variant="tertiary" disabled={busy} onClick={lock}>Lock</Button></div>}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <Accordion className="settings-accordion">
+      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <PatchJobs jobs={data.patch_jobs}/>}{!findingsPage && <Accordion className="settings-accordion">
         <Accordion.Item>
           <Accordion.Header>Settings</Accordion.Header>
           <Accordion.Content>

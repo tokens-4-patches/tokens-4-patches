@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 import tempfile
 from contextlib import closing
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
@@ -20,8 +21,10 @@ import model_catalog
 import model_config
 
 from review_records import inventory, set_decision
+from serve_dashboard import STATUSES as PATCH_STATUSES
 from serve_status import public_cycle, usage_status
 from target_visibility import change_pool, set_public
+from remediate import GHSA, repository
 from repo_config import parse
 import review_submission
 import report_stages
@@ -75,6 +78,51 @@ def read_counts(path):
             ''', tuple(labels))
             counts[table] = dict(rows)
     return counts
+
+
+def patch_jobs(directory, limit=50):
+    """Recent private patch jobs for the admin dashboard."""
+    if directory is None:
+        return []
+    jobs = []
+    try:
+        entries = sorted(Path(directory).iterdir(), key=lambda path: path.name)
+    except OSError:
+        return []
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        path = entry / "job.json"
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open("rb") as source:
+                raw = source.read(64 * 1024 + 1)
+            if len(raw) > 64 * 1024:
+                continue
+            job = json.loads(raw)
+            status = job.get("status") if isinstance(job, dict) else None
+            repo, ghsa = job.get("repo"), job.get("ghsa")
+            if (not isinstance(status, str) or status not in PATCH_STATUSES
+                    or not repository(repo) or not isinstance(ghsa, str) or not GHSA.fullmatch(ghsa)):
+                continue
+            item = {"job": entry.name, "repo": repo, "ghsa": ghsa, "status": status,
+                    "updated_at": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+                    .replace(microsecond=0).isoformat().replace("+00:00", "Z")}
+            step = job.get("step")
+            if isinstance(step, str) and step:
+                item["step"] = step[:500]
+            url = job.get("url")
+            if isinstance(url, str) and url.startswith("https://github.com/"):
+                item["url"] = url
+            revision = job.get("revision")
+            if type(revision) is int and revision >= 0:
+                item["revision"] = revision
+            jobs.append(item)
+        except (OSError, ValueError, UnicodeError):
+            continue
+    jobs.sort(key=lambda item: item["updated_at"], reverse=True)
+    return jobs[:limit]
 
 
 def render_summary(counts):
@@ -260,6 +308,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                             github_credential.worker_token(), data_root / 'state', refresh=False)
                     except (OSError, ValueError):
                         records['github_rate'] = {'source': 'unavailable', 'resources': {}}
+                    records['patch_jobs'] = patch_jobs(jobs)
                     payload = json.dumps(records).encode()
                 except (OSError, ValueError, sqlite3.Error):
                     return self.respond(503, b'Could not read the saved projects and findings.', 'text/plain')

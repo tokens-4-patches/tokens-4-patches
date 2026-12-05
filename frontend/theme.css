@@ -74,6 +74,17 @@ body { margin: 0; }
 .usage-tooltip-model { overflow-wrap: anywhere; }
 .usage-dot { width: .625rem; height: .625rem; border-radius: 50%; align-self: center; }
 
+.patch-job-list { margin: 0; padding: 0; list-style: none; }
+.patch-job-list li { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 2fr) auto; align-items: center; gap: var(--ax-space-16); padding-block: var(--ax-space-12); border-top: 1px solid var(--ax-border-neutral-subtle); }
+.patch-job-list li:first-child { border-top: 0; padding-top: 0; }
+.patch-job-main { display: grid; gap: var(--ax-space-2); min-width: 0; }
+.patch-job-state { display: flex; align-items: center; gap: var(--ax-space-8); min-width: 0; }
+.patch-job-step { color: var(--ax-text-neutral-subtle); overflow-wrap: anywhere; }
+.patch-job-meta { display: flex; align-items: center; justify-content: flex-end; gap: var(--ax-space-12); white-space: nowrap; font-size: .875rem; }
+@media (max-width: 700px) {
+  .patch-job-list li { grid-template-columns: minmax(0, 1fr); gap: var(--ax-space-8); }
+  .patch-job-meta { justify-content: flex-start; }
+}
 .panel { min-width: 0; margin-bottom: var(--ax-space-48); }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--ax-space-16); flex-wrap: wrap; margin-bottom: var(--ax-space-16); }
 .panel-heading .muted { margin-top: var(--ax-space-8); max-width: 72ch; }
