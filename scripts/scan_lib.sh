@@ -135,9 +135,28 @@ workspace_for() {
   printf '%s\n' "$dest"
 }
 
+clear_snapshot() {
+  local work="$1" compose="$work/sandbox/docker-compose.yml"
+  [[ -e "$work/src" ]] || return 0
+  if rm -rf -- "$work/src" 2>/dev/null && [[ ! -e "$work/src" ]]; then
+    return 0
+  fi
+  # Sandbox builds run as root and can leave root-owned files in src/. Clear
+  # those through the workspace's own sandbox image when it is already built.
+  if [[ -f "$compose" ]] && command -v docker >/dev/null 2>&1; then
+    log "clearing root-owned files from the previous source snapshot"
+    if ( cd "$work/sandbox" \
+         && docker compose run --rm --no-deps --entrypoint sh app -c 'rm -rf /workspace/src' ) >/dev/null 2>&1 \
+       && [[ ! -e "$work/src" ]]; then
+      return 0
+    fi
+  fi
+  die "cannot clear $work/src; previous sandbox files are owned by another user (remove them as root and retry)"
+}
+
 snapshot_src() {
   local clone_dir="$1" work="$2"
-  rm -rf "$work/src"
+  clear_snapshot "$work"
   mkdir -p "$work/src"
   git -C "$clone_dir" archive --format=tar HEAD | tar -x -C "$work/src"
 }

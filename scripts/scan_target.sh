@@ -38,17 +38,18 @@ lock="$work/.lock"
 exec 9>"$lock"
 flock -n 9 || die "another run is already active for $slug (lock: $lock)"
 
-write_meta "$work" "$slug"
-emit_event "$work" "" "running" 0
-initializing=1
-trap 'rc=$?; if (( initializing && rc != 0 )); then emit_event "$work" "" "failed" "$rc"; fi' EXIT
-
 clone_dir="$(ensure_target_clone "$slug")"
 ensure_codecome
 snapshot_src "$clone_dir" "$work"
 copy_harness "$work"
 prepare_opencode_config "$work"
-initializing=0
+
+# Publish this attempt only after the workspace is ready. A preparation
+# failure must not hide the previous interrupted stage, so it can be retried.
+write_meta "$work" "$slug"
+emit_event "$work" "" "running" 0
+initializing=1
+trap 'rc=$?; if (( initializing && rc != 0 )); then emit_event "$work" "" "failed" "$rc"; fi' EXIT
 
 log "workspace: $work"
 log "model: $CODECOME_MODEL"
@@ -57,6 +58,7 @@ if (( prepare_only )); then
   log "workspace prepared; no phase was run (--prepare-only)"
   exit 0
 fi
+initializing=0
 require_docker
 
 for p in $phases; do
