@@ -82,3 +82,75 @@ class PatchAgentTest(unittest.TestCase):
         proposal.write_text(json.dumps({"edits": [{**edit, "after": "invalid syntax"}]}))
         with self.assertRaises(ValueError):
             patch_agent.read_proposal(self.workspace, self.events)
+
+    def test_a_revision_can_include_a_maintainer_reply(self):
+        source = self.workspace / "source"
+        source.mkdir()
+        (source / "main.py").write_text("enabled = True\n")
+        self.events.write_text(json.dumps({"type": "tool_use", "part": {"tool": "read", "state": {
+            "status": "completed", "input": {"filePath": "source/main.py"}}}}) + "\n")
+        artifact = self.workspace / "proposal.json"
+        edits = [{"path": "main.py", "before": "True", "after": "False"}]
+        artifact.write_text(json.dumps({"edits": edits, "reply": "I changed the default to off."}))
+        changed, reply = patch_agent.read_artifact(self.workspace, self.events)
+        self.assertEqual(changed, {"main.py": "enabled = False\n"})
+        self.assertEqual(reply, "I changed the default to off.")
+        artifact.write_text(json.dumps({"edits": edits, "reply": "<!-- t4p-revision:1 -->"}))
+        with self.assertRaises(ValueError):
+            patch_agent.read_artifact(self.workspace, self.events)
+
+    def test_context_files_such_as_dockerfile_can_be_patched(self):
+        source = self.workspace / "source"
+        source.mkdir()
+        (source / "Dockerfile").write_text("FROM node:20\nUSER root\n")
+        self.events.write_text(json.dumps({"type": "tool_use", "part": {"tool": "read", "state": {
+            "status": "completed", "input": {"filePath": "source/Dockerfile"}}}}) + "\n")
+        artifact = self.workspace / "proposal.json"
+        artifact.write_text(json.dumps({"edits": [{"path": "Dockerfile", "before": "USER root",
+                                                   "after": "USER nextjs"}]}))
+        self.assertEqual(patch_agent.read_proposal(self.workspace, self.events),
+                         {"Dockerfile": "FROM node:20\nUSER nextjs\n"})
+
+    def test_a_legacy_src_prefix_maps_to_the_snapshot_root(self):
+        source = self.workspace / "source"
+        source.mkdir()
+        (source / "Dockerfile").write_text("FROM node:20\nUSER root\n")
+        self.events.write_text(json.dumps({"type": "tool_use", "part": {"tool": "read", "state": {
+            "status": "completed", "input": {"filePath": "source/Dockerfile"}}}}) + "\n")
+        artifact = self.workspace / "proposal.json"
+        artifact.write_text(json.dumps({"edits": [{"path": "src/Dockerfile", "before": "USER root",
+                                                   "after": "USER nextjs"}]}))
+        self.assertEqual(patch_agent.read_proposal(self.workspace, self.events),
+                         {"Dockerfile": "FROM node:20\nUSER nextjs\n"})
+
+    def revision_fixture(self):
+        source = self.workspace / "source"
+        source.mkdir()
+        (source / "main.py").write_text("enabled = True\n")
+        self.events.write_text(json.dumps({"type": "tool_use", "part": {"tool": "read", "state": {
+            "status": "completed", "input": {"filePath": "source/main.py"}}}}) + "\n")
+        proposal = self.workspace / "proposal.json"
+        proposal.write_text(json.dumps({"edits": [{"path": "main.py", "before": "True", "after": "False"}]}))
+        return proposal
+
+    def test_revision_reuses_the_agent_directory_and_keeps_the_old_artifact(self):
+        proposal = self.revision_fixture()
+
+        def write_revision(*_args, **_kwargs):
+            proposal.write_text(json.dumps({"edits": [{"path": "main.py", "before": "True", "after": "None"}]}))
+
+        with patch.object(patch_agent, "run", side_effect=write_revision):
+            edits = patch_agent.revise(self.job, self.job, "key", "model", "feedback",
+                                       binary=Path("/bin/true"))
+        self.assertEqual(edits, {"main.py": "enabled = None\n"})
+        self.assertEqual(json.loads((self.workspace / "proposal.previous.json").read_text())["edits"][0]["after"], "False")
+
+    def test_failed_revision_restores_the_previous_proposal(self):
+        proposal = self.revision_fixture()
+        original = proposal.read_bytes()
+        with patch.object(patch_agent, "run", side_effect=patch_agent.AgentUnavailable("stopped")):
+            with self.assertRaises(patch_agent.AgentUnavailable):
+                patch_agent.revise(self.job, self.job, "key", "model", "feedback",
+                                   binary=Path("/bin/true"))
+        self.assertEqual(proposal.read_bytes(), original)
+        self.assertFalse((self.workspace / "proposal.previous.json").exists())

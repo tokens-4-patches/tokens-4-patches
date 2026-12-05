@@ -53,6 +53,15 @@ case ${1:-help} in
     fi
     exec python3 "$root/scripts/remediate.py" --state "$state_dir" --status "$@"
     ;;
+  patch-watch)
+    shift
+    umask 077
+    load_worker_env
+    if [[ -z ${OPENCODE_V1_BIN:-} && -x $root/runtime/opencode ]]; then
+      export OPENCODE_V1_BIN="$root/runtime/opencode"
+    fi
+    exec python3 "$root/scripts/patch_feedback.py" --state "$state_dir" --data-root "$data_root" "$@"
+    ;;
   run|cycle)
     command=$1
     shift
@@ -105,6 +114,7 @@ Usage:
   t4p deploy [--prebuilt] [--with-runtime] [--no-service | --follow-logs] [--no-tailscale | --tailnet-required]
   t4p remediate OWNER/REPO GHSA-ID [--publish] [--model MODEL]
   t4p status OWNER/REPO GHSA-ID
+  t4p patch-watch [--dry-run]
   t4p run OWNER/REPO ["1 2 3"] [--prepare-only]
   t4p cycle ["1 2 3"]
   t4p scan

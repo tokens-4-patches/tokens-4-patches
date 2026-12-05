@@ -28,7 +28,8 @@ destination=$HOME/.local/share/tokens-4-patches
 source_link=$destination/source-checkout
 bin_dir=$HOME/.local/bin
 unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-units=(tokens-4-patches-{dashboard,review,public-status,scan}.service)
+units=(tokens-4-patches-{dashboard,review,public-status,scan}.service tokens-4-patches-patch-watch.timer)
+supporting_units=(tokens-4-patches-patch-watch.service)
 
 if (( EUID == 0 )); then
   printf 'Run this installer as the account that will operate t4p.\n' >&2
@@ -50,10 +51,11 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
   exit 1
 }
 git --version >/dev/null
-for file in "$root/t4p" "$root"/scripts/{serve_dashboard,serve_status,serve_review,service_ready,remediate}.py \
+for file in "$root/t4p" "$root"/scripts/{serve_dashboard,serve_status,serve_review,service_ready,remediate,patch_feedback,security_route}.py \
             "$root"/scripts/{schedule_config,scan_config,review_submission}.py \
             "$root"/scripts/{scan_lib,scan_target,scan_cycle,scan_loop}.sh \
-            "$root"/dashboard/{index.html,guide.html,dashboard.css,status.js} "$root/web/index.html"; do
+            "$root"/dashboard/{index.html,guide.html,dashboard.css,status.js} "$root/web/index.html" \
+            "$root"/systemd/tokens-4-patches-patch-watch.{service,timer}; do
   if [[ ! -f $file ]]; then
     printf 'Missing installer input: %s\n' "$file" >&2
     exit 1
@@ -187,12 +189,12 @@ if (( with_service )); then
   printf 'Installing and restarting user services.\n'
   if (( follow_logs )); then
     journal_args=(--user --no-pager --output=short-iso-precise --since="@$(date +%s)" --lines=all)
-    for unit in "${units[@]}"; do
+    for unit in "${units[@]}" "${supporting_units[@]}"; do
       journal_args+=(--unit="$unit")
     done
   fi
   mkdir -p -- "$unit_dir"
-  for unit in "${units[@]}"; do
+  for unit in "${units[@]}" "${supporting_units[@]}"; do
     install -m 644 -- "$root/systemd/$unit" "$unit_dir/$unit"
   done
   systemctl --user daemon-reload
@@ -207,6 +209,10 @@ if (( with_service )); then
     if ! systemctl --user is-active --quiet "$unit"; then
       printf 'Deployment failed: check systemctl --user status %s\n' "$unit" >&2
       exit 1
+    fi
+    if [[ $unit == *.timer ]]; then
+      printf '%s: timer active\n' "$unit"
+      continue
     fi
     if [[ $unit == tokens-4-patches-scan.service ]]; then
       # The scanner has no listener. It is ready once its loop holds the scheduler lock.

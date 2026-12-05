@@ -91,8 +91,13 @@ def inventory(root, db, jobs=None):
         key = f"{row['repo']}#{row['id']}"
         entry = submissions.get(key, {})
         status = entry.get('status')
-        row['review'] = status if status in ('submitted', 'in_flight', 'uncertain') else (
+        row['review'] = status if status in ('submitted', 'in_flight', 'uncertain', 'blocked') else (
             'irrelevant' if key in reviews else 'open')
+        if status == 'blocked':
+            for field in ('blocked_reason', 'issue_url', 'policy_url', 'policy_path'):
+                value = entry.get(field)
+                if isinstance(value, str):
+                    row[field] = value
         ghsa = entry.get('ghsa_id')
         if isinstance(ghsa, str) and re.fullmatch(r'GHSA-[a-z0-9]{4}(?:-[a-z0-9]{4}){2}', ghsa):
             row['advisory'] = ghsa

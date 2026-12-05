@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ActionMenu, Accordion, BodyShort, Button, Dialog, Heading, Link, Pagination, Select, Switch, TextField } from '@navikt/ds-react';
+import { ActionMenu, Accordion, Alert, BodyShort, Button, Dialog, Heading, Link, Pagination, Select, Switch, TextField } from '@navikt/ds-react';
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
 import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
@@ -10,7 +10,15 @@ import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ModelProviderSta
 const findingsPage = location.pathname !== '/';
 const title = findingsPage ? 'Findings' : 'Admin dashboard';
 const storageKey = 't4p-admin-token';
-const reviewNames = { open: 'Open', submitted: 'Submitted', uncertain: 'Uncertain', in_flight: 'In progress', irrelevant: 'Irrelevant' };
+const reviewNames = { open: 'Open', submitted: 'Submitted', uncertain: 'Uncertain', in_flight: 'In progress', blocked: 'Blocked', irrelevant: 'Irrelevant' };
+const blockedNames = {
+  private_vulnerability_reporting_disabled: 'Private vulnerability reporting is disabled. A detail-free enablement issue was opened so the owner can turn it on.',
+  security_policy: 'The repository has a security policy. Follow it instead of opening a public issue.',
+  no_public_reporting_channel: 'Private vulnerability reporting, issues and discussions are disabled, and no security policy was found.',
+  public_notice_failed: 'Private vulnerability reporting is disabled and the detail-free enablement issue could not be opened.',
+  private_vulnerability_reporting_changed: 'GitHub reporting settings changed while the submission was being checked. Preview it again.',
+  lookup_failed: 'Private vulnerability reporting is disabled, and the reporting channel could not be checked.',
+};
 const idFor = row => findingsPage ? `${row.repo}#${row.id}` : row.repo;
 
 function storedToken() {
@@ -56,8 +64,15 @@ function Submission({ item, request, change, busy }) {
         <Button disabled={busy || !advisory.trim()} onClick={() => reconcile(advisory.trim())}>Verified submitted</Button>
         <Button variant="secondary" disabled={busy} onClick={() => {if (confirm('Did you verify on GitHub that no report exists?')) reconcile('');}}>Verified not submitted</Button></div></section>;
   }
-  if (item.review !== 'open' || !item.verified) return null;
-  return <section className="stack"><div className="form-row"><Select label="Submission type" disabled={busy || loading} value={mode} onChange={e => {setMode(e.target.value); setPreview(null);}}><option value="report">Private report</option><option value="advisory">Draft advisory</option></Select>
+  if (!['open', 'blocked'].includes(item.review) || !item.verified) return null;
+  return <section className="stack">{item.review === 'blocked' && <Alert variant="warning" size="small">
+    <BodyShort>{blockedNames[item.blocked_reason] || 'GitHub would not accept a private report for this repository.'}</BodyShort>
+    {(item.policy_url || item.issue_url) && <div className="form-row">
+      {item.policy_url && <ExternalLink href={item.policy_url}>Repository security policy</ExternalLink>}
+      {item.issue_url && <ExternalLink href={item.issue_url}>Enablement issue</ExternalLink>}
+    </div>}
+  </Alert>}
+  <div className="form-row"><Select label="Submission type" disabled={busy || loading} value={mode} onChange={e => {setMode(e.target.value); setPreview(null);}}><option value="report">Private report</option><option value="advisory">Draft advisory</option></Select>
     <Button variant="secondary" loading={loading} disabled={busy} onClick={prepare}>Preview submission</Button></div>
     {error && <BodyShort role="alert">{error}</BodyShort>}
     {preview && <><Heading level="4" size="small">GitHub payload for {item.repo}</Heading><pre className="finding-content">{JSON.stringify(preview.payload, null, 2)}</pre>
@@ -339,8 +354,9 @@ function Desk() {
     try {
       const result = path && await request(path, body);
       setData(await request('/api/inventory'));
-      if (path === '/api/submission/send' && result.status !== 'submitted') throw Error(result.status === 'uncertain' ? 'Outcome unknown. Check GitHub before reconciling.' : `GitHub rejected the submission (HTTP ${result.code}).`);
-      if (success) setMessage({text: typeof success === 'function' ? success(result) : success});
+      if (path === '/api/submission/send' && !['submitted', 'blocked'].includes(result.status)) throw Error(result.status === 'uncertain' ? 'Outcome unknown. Check GitHub before reconciling.' : `GitHub rejected the submission (HTTP ${result.code}).`);
+      if (path === '/api/submission/send' && result.status === 'blocked') setMessage({text: blockedNames[result.reason] || 'Submission blocked. Check the finding for guidance.'});
+      else if (success) setMessage({text: typeof success === 'function' ? success(result) : success});
       return true;
     } catch (error) {setMessage({error: true, text: error.message}); return false;}
     finally {setBusy(false);}

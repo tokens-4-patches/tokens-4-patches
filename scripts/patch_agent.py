@@ -18,6 +18,7 @@ AGENT = "private-patch"
 MAX_FILE = 48 * 1024
 MAX_SNAPSHOT = 24 * 1024 * 1024
 MAX_ARTIFACT = 128 * 1024
+MAX_REPLY = 1000
 SOURCE_SUFFIXES = set(".astro .c .cc .cjs .cpp .cs .cts .go .h .hpp .java .js .json .jsx .kt .mjs .mts .php .py .rb .rs .svelte .swift .toml .ts .tsx .vue .yaml .yml".split())
 CONTEXT_FILES = {"Makefile", "Dockerfile"}
 OUTPUT_DIRS = {"dist", "node_modules", "vendor"}
@@ -185,7 +186,26 @@ def run(job_dir, workspace, binary, key, model, message, *, lock_fd=None):
             raise AgentUnavailable("The OpenCode patch session stopped before writing a proposal.") from None
 
 
-def read_proposal(workspace, events):
+def valid_reply(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if (not value or len(value) > MAX_REPLY or "\0" in value
+            or "<!-- t4p-revision:" in value
+            or any(ord(char) < 32 and char not in "\n\t" for char in value)):
+        return None
+    return value
+
+
+def saved_reply(job_dir):
+    try:
+        data = json.loads((job_dir / "workspace/proposal.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    return valid_reply(data.get("reply")) if isinstance(data, dict) else None
+
+
+def read_artifact(workspace, events):
     artifact = workspace / "proposal.json"
     if artifact.is_symlink() or not artifact.is_file():
         raise ValueError("The patch agent did not write a proposal artifact.")
@@ -197,8 +217,15 @@ def read_proposal(workspace, events):
         result = json.loads(data)
         if isinstance(result, dict) and set(result) == {"needs_review"} and result["needs_review"] is True:
             raise NeedsReview("The patch agent could not establish a fix from the tracked source.")
+        if not isinstance(result, dict) or set(result) not in ({"edits"}, {"edits", "reply"}):
+            raise ValueError
+        reply = result.get("reply")
+        if "reply" in result:
+            reply = valid_reply(reply)
+            if reply is None:
+                raise ValueError
         edits = result["edits"]
-        if set(result) != {"edits"} or not isinstance(edits, list) or not 1 <= len(edits) <= 12:
+        if not isinstance(edits, list) or not 1 <= len(edits) <= 12:
             raise ValueError
         originals = {}
         changed = {}
@@ -210,15 +237,27 @@ def read_proposal(workspace, events):
             path = state.get("input", {}).get("filePath")
             if state.get("status") == "completed" and isinstance(path, str):
                 inspected.add((workspace / path).resolve())
+        normalized = []
         for edit in edits:
-            path, before, after = edit["path"], edit["before"], edit["after"]
-            relative = PurePosixPath(path)
-            if (str(relative) != path or relative.is_absolute() or relative.suffix.lower() not in SOURCE_SUFFIXES
+            declared, before, after = edit["path"], edit["before"], edit["after"]
+            relative = PurePosixPath(declared)
+            if (str(relative) != declared or relative.is_absolute()
+                    or (relative.suffix.lower() not in SOURCE_SUFFIXES and relative.name not in CONTEXT_FILES)
                     or any(part.startswith(".") or part in OUTPUT_DIRS for part in relative.parts)
                     or not isinstance(before, str) or not before or not isinstance(after, str) or "\0" in after):
                 raise ValueError
+            # Older snapshots were rooted below the scan target's src/ directory,
+            # so an advisory path such as src/Dockerfile may be source/Dockerfile.
+            actual = relative
+            exact = workspace / "source" / relative
+            if not exact.exists() and relative.parts and relative.parts[0] == "src" and len(relative.parts) > 1:
+                stripped = PurePosixPath(*relative.parts[1:])
+                if (workspace / "source" / stripped).exists():
+                    actual = stripped
+            normalized.append((str(actual), before, after))
+        for path, before, after in normalized:
             if path not in originals:
-                file = workspace / "source" / relative
+                file = workspace / "source" / PurePosixPath(path)
                 if file not in inspected or file.resolve() != file or file.stat().st_size > MAX_FILE:
                     raise ValueError
                 originals[path] = file.read_bytes().decode("utf-8")
@@ -235,9 +274,13 @@ def read_proposal(workspace, events):
                 compile(content, path, "exec", dont_inherit=True)
             elif path.endswith(".json"):
                 json.loads(content)
-        return changed
+        return changed, reply
     except (OSError, ValueError, KeyError, TypeError, SyntaxError, AttributeError):
         raise ValueError("The proposal contains invalid edits or fails static checks.") from None
+
+
+def read_proposal(workspace, events):
+    return read_artifact(workspace, events)[0]
 
 
 def propose(state, token, key, model, repo, ghsa, fork, revision, notes, context):
@@ -254,11 +297,15 @@ def propose(state, token, key, model, repo, ghsa, fork, revision, notes, context
         return propose_locked(job_dir, state, token, key, model, fork, revision, brief, lock.fileno())
 
 
+def find_binary(state):
+    return next((path for path in (Path(os.environ.get("OPENCODE_V1_BIN") or state / "bin/opencode"),
+                                  Path("/usr/local/bin/opencode1"), Path.home() / ".opencode-v1/bin/opencode")
+                 if path.is_file() and os.access(path, os.X_OK)), None)
+
+
 def propose_locked(job_dir, state, token, key, model, fork, revision, brief, lock_fd):
     workspace = snapshot(job_dir, token, fork["name"], revision, brief)
-    binary = next((path for path in (Path(os.environ.get("OPENCODE_V1_BIN") or state / "bin/opencode"),
-                                    Path("/usr/local/bin/opencode1"), Path.home() / ".opencode-v1/bin/opencode")
-                   if path.is_file() and os.access(path, os.X_OK)), None)
+    binary = find_binary(state)
     artifact = workspace / "proposal.json"
     if not artifact.exists():
         if binary is None:
@@ -277,3 +324,58 @@ def propose_locked(job_dir, state, token, key, model, fork, revision, brief, loc
             return read_proposal(workspace, job_dir / "events.jsonl")
         except ValueError:
             raise NeedsReview("The OpenCode proposal failed validation after repair.") from None
+
+
+def saved_proposal(job_dir):
+    """Read and validate the proposal currently saved in an agent directory."""
+    return read_proposal(job_dir / "workspace", job_dir / "events.jsonl")
+
+
+def revise(state, job_dir, key, model, message, *, binary=None):
+    """Continue an existing proposal's session with maintainer feedback.
+
+    The old artifact is moved aside first so the agent must write a complete
+    replacement. If the revision does not produce a valid artifact, the old
+    proposal is restored byte-for-byte.
+    """
+    workspace = job_dir / "workspace"
+    artifact = workspace / "proposal.json"
+    if artifact.is_symlink() or not artifact.is_file():
+        raise NeedsReview("There is no saved proposal to revise.")
+    binary = binary or find_binary(state)
+    if binary is None:
+        raise AgentUnavailable("The OpenCode 1.x runtime is not installed.")
+    with (job_dir / "agent.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise AgentUnavailable("The previous OpenCode patch session is still running.") from None
+        return revise_locked(job_dir, workspace, binary, key, model, message, lock.fileno())
+
+
+def revise_locked(job_dir, workspace, binary, key, model, message, lock_fd):
+    artifact = workspace / "proposal.json"
+    backup = workspace / "proposal.previous.json"
+    backup.unlink(missing_ok=True)
+    try:
+        artifact.replace(backup)
+    except OSError:
+        raise NeedsReview("The saved proposal could not be moved aside for revision.") from None
+    events = job_dir / "events.jsonl"
+    try:
+        run(job_dir, workspace, binary, key, model, message, lock_fd=lock_fd)
+        try:
+            return read_proposal(workspace, events)
+        except ValueError as exc:
+            artifact.unlink(missing_ok=True)
+            run(job_dir, workspace, binary, key, model,
+                f"{exc} Address the maintainer feedback and write a complete proposal.json.",
+                lock_fd=lock_fd)
+            return read_proposal(workspace, events)
+    except (NeedsReview, AgentUnavailable, ValueError, OSError):
+        artifact.unlink(missing_ok=True)
+        try:
+            backup.replace(artifact)
+        except OSError:
+            raise NeedsReview("The previous proposal could not be restored.") from None
+        raise

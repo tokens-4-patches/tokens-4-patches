@@ -1,0 +1,12 @@
+[Unit]
+Description=Check advisory feedback for prepared patches
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+Persistent=false
+Unit=tokens-4-patches-patch-watch.service
+
+[Install]
+WantedBy=timers.target

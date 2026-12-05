@@ -167,6 +167,44 @@ def run(directory, job, save, token, key, model, repo, ghsa, publish):
     return {"status": "pull_request_opened", "url": pull_url(name, pull)}
 
 
+def publish_revision(directory, job, save, token, repo, ghsa, edits):
+    """Replace an existing draft PR branch with a validated revised proposal."""
+    _, fork = advisory(token, repo, ghsa)
+    name = fork["name"]
+    metadata = github(token, name, "")
+    if metadata.get("id") != fork["id"] or metadata.get("private") is not True:
+        raise patch_agent.NeedsReview("The temporary private fork could not be verified.")
+    base = metadata.get("default_branch")
+    if not isinstance(base, str) or not base:
+        raise ValueError("The private fork has no default branch.")
+    branch = f"tokens-4-patches/{ghsa.lower()}"
+    existing_pull = github(token, name, "/pulls?" + urlencode(
+        {"state": "all", "head": f"{name.split('/')[0]}:{branch}"}))
+    if not existing_pull:
+        raise patch_agent.NeedsReview("The private draft pull request could not be found.")
+    parent = branch_sha(token, name, base)
+    current = branch_sha(token, name, branch)
+    if not job.get("commit") or current != job["commit"]:
+        raise patch_agent.NeedsReview("The private patch branch changed before the revision could be published.")
+    if any(job.get(field) != value for field, value in
+           (("fork", fork), ("base", base), ("parent", parent))):
+        raise patch_agent.NeedsReview("The advisory fork or its base changed while revising the patch.")
+    objects = directory / f"git-{fork['id']}-{parent}"
+    patch_agent.fetch_revision(objects, token, name, parent)
+    save("publishing", "Updating the private draft PR")
+    commit = create_commit(objects, parent, edits)
+    ref = f"refs/heads/{branch}"
+    patch_agent.git(objects, "push", f"--force-with-lease={ref}:{current}",
+                    f"https://github.com/{name}.git", f"{commit}:{ref}", token=token)
+    if branch_sha(token, name, branch) != commit:
+        raise patch_agent.NeedsReview("The revised private patch branch could not be verified.")
+    job["commit"] = commit
+    job.pop("pending_publish", None)
+    save("pull_request_opened", "Updated from maintainer feedback",
+         url=pull_url(name, existing_pull[0]))
+    return {"status": "pull_request_opened", "url": pull_url(name, existing_pull[0])}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", help="parent repository (owner/name)")
@@ -202,7 +240,7 @@ def main():
         job = json.loads(status_file.read_text()) if status_file.is_file() else {}
 
         def save(status, step=None, **result):
-            job.update(repo=args.repo, status=status, step=step, **result)
+            job.update(repo=args.repo, ghsa=args.ghsa, status=status, step=step, **result)
             temp = status_file.with_suffix(".tmp")
             temp.write_text(json.dumps(job, indent=2) + "\n")
             temp.replace(status_file)

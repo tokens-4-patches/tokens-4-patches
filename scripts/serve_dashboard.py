@@ -26,8 +26,18 @@ STATIC = {
     "/status.js": ("status.js", "text/javascript"),
 }
 STEPS = {
-    "preparing": {"Checking the advisory", "Investigating the tracked source", "Preparing the Git commit", "Commit saved; ready to publish"},
-    "publishing": {"Creating the private patch branch", "Opening the private draft PR"},
+    "preparing": {"Checking the advisory", "Investigating the tracked source", "Preparing the Git commit",
+                  "Commit saved; ready to publish"},
+    "proposal_ready": {"Revised from maintainer feedback"},
+    "revising": {"Applying maintainer feedback"},
+    "revision_failed": {"The previous proposal was kept.",
+                        "The revised proposal is saved, but the draft PR was not updated."},
+    "pull_request_opened": {"Waiting to update the private draft PR", "Updated from maintainer feedback"},
+    "pull_request_merged": set(),
+    "pull_request_closed": set(),
+    "advisory_closed": set(),
+    "publishing": {"Creating the private patch branch", "Opening the private draft PR",
+                   "Updating the private draft PR"},
 }
 STATUSES = {*STEPS, "proposal_ready", "pull_request_opened", "needs_review", "retryable_error"}
 PULL_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/pull/[1-9][0-9]*")
@@ -62,7 +72,7 @@ def job_status(state, repo, ghsa):
     if isinstance(step, str) and step in STEPS.get(status, ()):
         result["step"] = step
     url = job.get("url")
-    if status == "pull_request_opened" and isinstance(url, str):
+    if status in ("pull_request_opened", "pull_request_merged", "pull_request_closed") and isinstance(url, str):
         match = PULL_URL.fullmatch(url)
         if match and repository(match[1]):
             result["url"] = url

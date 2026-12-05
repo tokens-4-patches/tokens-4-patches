@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 
 import github_credential
 import scan_config
+import security_route
 from remediate import GHSA, github, repository
 from repo_config import parse
 from review_records import ledger, saved_findings
@@ -29,7 +30,7 @@ def prepare(root, conn, repo, fid, mode):
         raise ReviewError('Select a listed project and a submission type.')
     key = f'{repo}#{fid}'
     previous = ledger(conn, 'submissions').get(key, {})
-    if previous.get('status') not in (None, 'failed') or key in ledger(conn, 'reviews'):
+    if previous.get('status') not in (None, 'failed', 'blocked') or key in ledger(conn, 'reviews'):
         raise ReviewError('Check the saved review and submission state before sending.')
     matches = [r for r in saved_findings(root) if (r['repo'], r['id']) == (repo, fid)]
     if len(matches) != 1 or not matches[0]['verified'] or not matches[0].get('summary'):
@@ -105,17 +106,73 @@ def handle(root, db, action, body):
                     raise ValueError
                 entry.update(status='submitted', ghsa_id=ghsa, url=f'https://github.com/{repo}/security/advisories/{ghsa}')
             except HTTPError as exc:
-                entry.update(status='failed' if 400 <= exc.code < 500 and exc.code != 408 else 'uncertain', code=exc.code)
-                exc.close()
+                code = exc.code
+                try:
+                    detail = exc.read(4096).decode('utf-8', errors='replace').lower()
+                except (OSError, ValueError):
+                    detail = ''
+                finally:
+                    exc.close()
+                if code == 403 and 'private vulnerability reporting' in detail:
+                    entry.update(status='blocked', code=code,
+                                 blocked_reason='private_vulnerability_reporting_disabled')
+                    blocked_route(token, repo, entry)
+                else:
+                    entry.update(status='failed' if 400 <= code < 500 and code != 408 else 'uncertain',
+                                 code=code)
             except (OSError, ValueError):
                 entry.update(status='uncertain')
             with conn:
                 put(conn, key, entry)
-            return {'status': entry['status'], 'code': entry.get('code')}
+            return {'status': entry['status'], 'code': entry.get('code'),
+                    'reason': entry.get('blocked_reason'),
+                    'issue_url': entry.get('issue_url'), 'policy_url': entry.get('policy_url')}
+
+
+def blocked_route(token, repo, entry):
+    """Record the repository's actual reporting channel after a PVR rejection."""
+    try:
+        route = security_route.inspect(token, repo)
+    except HTTPError as exc:
+        exc.close()
+        entry['route'] = 'lookup_failed'
+        return
+    except (OSError, ValueError):
+        entry['route'] = 'lookup_failed'
+        return
+    status = route.get('status')
+    entry['route'] = status
+    if status == 'policy':
+        entry['blocked_reason'] = 'security_policy'
+        entry['policy_path'] = route.get('policy_path')
+        entry['policy_url'] = route.get('policy_url')
+    elif status == 'public_notice':
+        try:
+            issue = security_route.notify(token, repo, route)
+        except HTTPError as exc:
+            exc.close()
+            entry.update(blocked_reason='public_notice_failed', route='public_notice')
+            return
+        except (OSError, ValueError):
+            entry.update(blocked_reason='public_notice_failed', route='public_notice')
+            return
+        if issue:
+            entry.update(blocked_reason='private_vulnerability_reporting_disabled',
+                         issue_url=issue['url'], issue_number=issue['number'])
+        else:
+            entry['blocked_reason'] = 'no_public_reporting_channel'
+    elif status == 'no_channel':
+        entry['blocked_reason'] = 'no_public_reporting_channel'
+    elif status == 'private_reporting':
+        entry['blocked_reason'] = 'private_vulnerability_reporting_changed'
+    else:
+        entry['blocked_reason'] = 'private_vulnerability_reporting_disabled'
 
 
 def pending_retry(entry, now):
     """A definite rejection is not retried for six hours; it may need an operator's attention."""
+    if entry.get('status') == 'blocked':
+        return True
     if entry.get('status') != 'failed':
         return False
     try:

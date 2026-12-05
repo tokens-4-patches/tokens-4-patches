@@ -42,7 +42,7 @@ SECTIONS = {
     'reviews': ('Review decisions', {'irrelevant': 'Irrelevant'}),
     'submissions': ('Submissions', {
         'submitted': 'Submitted', 'in_flight': 'In progress',
-        'uncertain': 'Submission uncertain', 'failed': 'Failed',
+        'uncertain': 'Submission uncertain', 'failed': 'Failed', 'blocked': 'Blocked',
     }),
 }
 

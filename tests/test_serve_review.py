@@ -1,5 +1,6 @@
 import fcntl
 import http.client
+import io
 import json
 import sqlite3
 import sys
@@ -320,6 +321,44 @@ class FindingsReviewTest(unittest.TestCase):
             handle('reconcile', advisory='GHSA-2345-6789-cfgh')
             with self.assertRaises(review_submission.ReviewError):
                 handle('preview')
+
+    def test_private_reporting_rejection_records_the_repository_route(self):
+        root = self.db.parent
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('example/project\n')
+        work = root / 'runs/project'
+        finding = work / 'itemdb/findings/CONFIRMED/CC-01-test.md'
+        finding.parent.mkdir(parents=True)
+        (work / 'meta.json').write_text('{"repo":"example/project"}')
+        evidence = work / 'itemdb/evidence/CC-01/check.txt'
+        evidence.parent.mkdir(parents=True)
+        evidence.write_text('fixture')
+        finding.write_text('---\nid: CC-01\nstatus: CONFIRMED\nconfidence: CONFIRMED\ntitle: Test record\n---\n'
+                           '## Summary\nTest summary\n')
+        args = dict(repo='example/project', id='CC-01', mode='report')
+        def handle(action, **extra):
+            return review_submission.handle(root, self.db, action, {**args, **extra})
+        preview = handle('preview')
+        rejected = HTTPError(
+            'https://api.github.com', 403, 'Forbidden', {},
+            io.BytesIO(b'{"message":"Repository does not have private vulnerability reporting enabled"}'))
+        with (patch.object(github_credential, 'worker_token', return_value='fixture'),
+              patch.object(review_submission, 'github', side_effect=rejected),
+              patch.object(review_submission.security_route, 'inspect',
+                           return_value={'status': 'public_notice', 'has_issues': True}),
+              patch.object(review_submission.security_route, 'notify',
+                           return_value={'number': 4, 'url': 'https://github.com/example/project/issues/4'}) as notify):
+            result = handle('send', digest=preview['digest'])
+        self.assertEqual(result['status'], 'blocked')
+        self.assertEqual(result['reason'], 'private_vulnerability_reporting_disabled')
+        self.assertEqual(result['issue_url'], 'https://github.com/example/project/issues/4')
+        notify.assert_called_once()
+        with closing(sqlite3.connect(self.db)) as db:
+            entry = json.loads(db.execute("SELECT data FROM submissions WHERE finding_key='example/project#CC-01'").fetchone()[0])
+        self.assertEqual(entry['status'], 'blocked')
+        self.assertEqual(entry['blocked_reason'], 'private_vulnerability_reporting_disabled')
+        self.assertTrue(review_submission.pending_retry(entry, datetime.now(timezone.utc)))
+        self.assertEqual(handle('preview')['payload']['summary'], 'Test record')
 
     def test_automatic_submission_previews_then_sends_on_the_reviewed_path(self):
         root = self.db.parent

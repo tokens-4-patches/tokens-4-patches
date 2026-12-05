@@ -5,7 +5,12 @@ const messages = {
   preparing: ["Preparing patch", "The worker last recorded a patch preparation step."],
   publishing: ["Publishing draft", "The worker last recorded a draft publication step."],
   proposal_ready: ["Proposal ready", "The worker prepared changes for review."],
+  revising: ["Revising patch", "The worker is applying maintainer feedback from the advisory thread."],
+  revision_failed: ["Feedback not applied", "The previous proposal was kept. Check the worker output."],
   pull_request_opened: ["Draft pull request recorded", "Review the patch in the temporary private fork."],
+  pull_request_merged: ["Patch merged", "The draft patch was merged. The worker stopped watching this advisory."],
+  pull_request_closed: ["Patch closed", "The draft patch was closed without merging. The worker stopped watching this advisory."],
+  advisory_closed: ["Advisory closed", "The advisory is no longer a draft. The worker stopped watching it."],
   needs_review: ["Needs review", "Check the worker output for the reason it stopped."],
   retryable_error: ["Worker error", "Check the worker output before retrying the job."],
 };
@@ -50,7 +55,7 @@ form.addEventListener("submit", async (event) => {
     if (!Object.hasOwn(messages, result.status)) throw new Error("Unrecognized status");
     const [heading, description] = messages[result.status];
     show(heading, result.step || description);
-    if (result.status === "pull_request_opened" && result.url) {
+    if (["pull_request_opened", "pull_request_merged", "pull_request_closed"].includes(result.status) && result.url) {
       pullRequest.href = result.url;
       pullRequest.hidden = false;
     }

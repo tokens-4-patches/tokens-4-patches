@@ -1,0 +1,10 @@
+[Unit]
+Description=tokens-4-patches advisory feedback check
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/tokens-4-patches/t4p patch-watch
+NoNewPrivileges=yes
+UMask=0077
+TimeoutStartSec=900
