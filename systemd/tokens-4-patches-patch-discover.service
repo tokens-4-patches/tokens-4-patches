@@ -1,0 +1,10 @@
+[Unit]
+Description=tokens-4-patches automatic patch discovery
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/tokens-4-patches/t4p patch-discover
+NoNewPrivileges=yes
+UMask=0077
+TimeoutStartSec=3600

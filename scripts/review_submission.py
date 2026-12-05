@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 import github_credential
+import github_rate
 import scan_config
 import security_route
 from remediate import GHSA, github, repository
@@ -64,6 +65,7 @@ def store(db):
 
 
 def handle(root, db, action, body):
+    github_rate.configure(Path(root) / 'state')
     repo, fid = body['repo'], body['id']
     if not repository(repo) or not isinstance(fid, str):
         raise ReviewError('Invalid finding.')

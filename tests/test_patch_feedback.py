@@ -45,6 +45,7 @@ class PatchFeedbackTest(unittest.TestCase):
         publish = options.get("publish") or (lambda *_args: {
             "status": "pull_request_opened", "url": self.job.get("url")})
         with (patch.object(patch_feedback.github_credential, "worker_token", return_value="token"),
+              patch.object(patch_feedback.github_rate, "snapshot", return_value={"resources": {}}),
               patch.object(patch_feedback, "me_login", return_value="tokens-4-patches"),
               patch.object(patch_feedback, "comments", return_value=comments),
               patch.object(patch_feedback.model_config, "patch_model", return_value="openrouter/author/model"),
@@ -100,6 +101,7 @@ class PatchFeedbackTest(unittest.TestCase):
     def test_a_missing_comments_endpoint_leaves_the_job_alone(self):
         error = urllib.error.HTTPError("https://api.github.com", 403, "Forbidden", {}, None)
         with (patch.object(patch_feedback.github_credential, "worker_token", return_value="token"),
+              patch.object(patch_feedback.github_rate, "snapshot", return_value={"resources": {}}),
               patch.object(patch_feedback, "me_login", return_value="tokens-4-patches"),
               patch.object(patch_feedback, "api", return_value={}),
               patch.object(patch_feedback, "comments", side_effect=error),
@@ -113,6 +115,7 @@ class PatchFeedbackTest(unittest.TestCase):
         with (self.directory / "job.lock").open("a") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             with (patch.object(patch_feedback.github_credential, "worker_token", return_value="token"),
+              patch.object(patch_feedback.github_rate, "snapshot", return_value={"resources": {}}),
                   patch.object(patch_feedback, "me_login", return_value="tokens-4-patches"),
                   patch.object(patch_feedback, "comments") as comments):
                 result = patch_feedback.run_once(self.state)
@@ -164,6 +167,7 @@ class PatchFeedbackTest(unittest.TestCase):
               patch.object(patch_feedback.patch_agent, "saved_proposal",
                            return_value={"main.py": "enabled = False\n"}),
               patch.object(patch_feedback.github_credential, "worker_token", return_value="token"),
+              patch.object(patch_feedback.github_rate, "snapshot", return_value={"resources": {}}),
               patch.object(patch_feedback, "me_login", return_value="tokens-4-patches"),
               patch.object(patch_feedback, "api", return_value={}),
               patch.object(patch_feedback.remediate, "publish_revision",
@@ -179,6 +183,7 @@ class PatchFeedbackTest(unittest.TestCase):
                         commit="d" * 40)
         self.save_job()
         with (patch.object(patch_feedback.github_credential, "worker_token", return_value="token"),
+              patch.object(patch_feedback.github_rate, "snapshot", return_value={"resources": {}}),
               patch.object(patch_feedback, "me_login", return_value="tokens-4-patches"),
               patch.object(patch_feedback, "api", return_value={"state": "closed", "merged": True}),
               patch.object(patch_feedback, "comments") as comments):
@@ -190,6 +195,7 @@ class PatchFeedbackTest(unittest.TestCase):
 
     def test_a_closed_advisory_stops_a_prepublish_job(self):
         with (patch.object(patch_feedback.github_credential, "worker_token", return_value="token"),
+              patch.object(patch_feedback.github_rate, "snapshot", return_value={"resources": {}}),
               patch.object(patch_feedback, "me_login", return_value="tokens-4-patches"),
               patch.object(patch_feedback, "api", return_value={"state": "published"}),
               patch.object(patch_feedback, "comments") as comments):

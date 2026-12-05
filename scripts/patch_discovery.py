@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Start patch jobs for accepted advisories that have a temporary private fork.
+
+The scanner already keeps the submitted advisory ID on each finding. This
+worker reads that saved state, checks active pool targets, and lets GitHub
+confirm that the report was accepted and a private fork exists. It then runs
+the same remediate/start path as the CLI, publishing a draft PR by default.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import sqlite3
+import time
+import urllib.error
+from contextlib import closing
+from pathlib import Path
+
+import github_credential
+import github_rate
+import model_config
+import patch_agent
+import providers
+import remediate
+import repo_config
+from review_records import ledger, saved_findings
+from target_visibility import atomic_text
+
+MAX_JOB = 64 * 1024
+WAITING_FOR_FORK = "The report needs to be accepted and have a separate temporary private fork."
+CHECK_SECONDS = 600
+LOW_WATER = 200
+
+
+def database(data_root: Path) -> Path:
+    return data_root / "state/findings.sqlite3"
+
+
+def candidates(data_root: Path) -> list[tuple[str, str]]:
+    """Submitted advisories for targets that are currently in the scan pool."""
+    try:
+        pool = {repo.casefold() for repo in repo_config.parse((data_root / "config/repos.txt").read_text(encoding="utf-8"))}
+    except (OSError, UnicodeError):
+        return []
+    submissions = {}
+    path = database(data_root)
+    if path.is_file():
+        try:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
+                conn.execute("PRAGMA busy_timeout=5000")
+                submissions = ledger(conn, "submissions")
+        except (sqlite3.Error, ValueError):
+            submissions = {}
+    found = {}
+    for row in saved_findings(data_root):
+        repo, finding = row.get("repo"), row.get("id")
+        if not isinstance(repo, str) or not isinstance(finding, str) or repo.casefold() not in pool:
+            continue
+        entry = submissions.get(f"{repo}#{finding}", {})
+        if not isinstance(entry, dict) or entry.get("status") != "submitted":
+            continue
+        ghsa = entry.get("ghsa_id")
+        if isinstance(ghsa, str) and remediate.GHSA.fullmatch(ghsa):
+            found[(repo, ghsa)] = True
+    return sorted(found)
+
+
+def job_directory(state: Path, repo: str, ghsa: str) -> Path:
+    identity = hashlib.sha256(f"{repo.casefold()}#{ghsa}".encode()).hexdigest()
+    return state / identity
+
+
+def cursor_path(state: Path) -> Path:
+    return state / "patch-discovery.json"
+
+
+def load_cursor(state: Path) -> dict[str, float]:
+    try:
+        data = json.loads(cursor_path(state).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: value for key, value in data.items()
+            if isinstance(key, str) and isinstance(value, (int, float)) and value >= 0}
+
+
+def save_cursor(state: Path, cursor: dict[str, float]) -> None:
+    atomic_text(cursor_path(state), json.dumps(cursor, indent=2, sort_keys=True) + "\n")
+
+
+def saved_job(directory: Path) -> dict:
+    try:
+        with (directory / "job.json").open("rb") as source:
+            data = source.read(MAX_JOB + 1)
+        if len(data) > MAX_JOB:
+            return {}
+        value = json.loads(data)
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, UnicodeError):
+        return {}
+
+
+def should_start(job: dict) -> bool:
+    """A new job, a reopened advisory, or an earlier wait for the fork."""
+    status = job.get("status")
+    if not status:
+        return True
+    if status == "advisory_closed":
+        return True
+    return status == "needs_review" and job.get("step") == WAITING_FOR_FORK
+
+
+def eligible(token: str, repo: str, ghsa: str) -> tuple[bool, str]:
+    try:
+        remediate.advisory(token, repo, ghsa)
+    except patch_agent.NeedsReview as exc:
+        return False, str(exc)
+    except urllib.error.HTTPError as exc:
+        reason = "rate_limited" if github_rate.limited(exc.headers) else f"GitHub returned HTTP {exc.code}."
+        exc.close()
+        return False, reason
+    except (OSError, ValueError):
+        return False, "The advisory could not be checked."
+    return True, ""
+
+
+def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bool = False,
+             limit: int = 1) -> list[dict]:
+    if type(limit) is not int or limit < 1:
+        raise ValueError("limit must be a positive integer")
+    state = state.resolve()
+    data_root = data_root.resolve()
+    github_rate.configure(state)
+    lock_path = state / "patch-discovery.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return []
+        now = time.time()
+        token = token or github_credential.worker_token()
+        if token:
+            remaining = (github_rate.snapshot(token, state, max_age=60)
+                         .get("resources", {}).get("core", {}).get("remaining"))
+            if isinstance(remaining, int) and remaining <= LOW_WATER:
+                return [{"status": "deferred", "reason": "github_rate_limit_low",
+                         "remaining": remaining}]
+        cursor = load_cursor(state)
+        changed = False
+        results = []
+        try:
+            for repo, ghsa in candidates(data_root):
+                if sum(result["status"] in ("started", "would_start") for result in results) >= limit:
+                    break
+                directory = job_directory(state, repo, ghsa)
+                job = saved_job(directory)
+                if not should_start(job):
+                    continue
+                key = f"{repo.casefold()}#{ghsa}"
+                waiting = job.get("status") == "needs_review" and job.get("step") == WAITING_FOR_FORK
+                if not waiting and now - cursor.get(key, 0) < CHECK_SECONDS:
+                    continue
+                if dry_run:
+                    if not token:
+                        results.append({"repo": repo, "ghsa": ghsa, "status": "would_check"})
+                        continue
+                    ok, reason = eligible(token, repo, ghsa)
+                    cursor[key] = now
+                    changed = True
+                    results.append({"repo": repo, "ghsa": ghsa,
+                                    "status": "would_start" if ok else "waiting",
+                                    **({} if ok else {"reason": reason})})
+                    if reason == "rate_limited":
+                        break
+                    continue
+                if not token:
+                    raise RuntimeError("Save a GitHub token in the private dashboard or set GITHUB_TOKEN.")
+                ok, reason = eligible(token, repo, ghsa)
+                cursor[key] = now
+                changed = True
+                if not ok:
+                    results.append({"repo": repo, "ghsa": ghsa, "status": "waiting", "reason": reason})
+                    if reason == "rate_limited":
+                        break
+                    continue
+                try:
+                    model = model_config.patch_model(repo, None)
+                except ValueError as exc:
+                    results.append({"repo": repo, "ghsa": ghsa, "status": "model_error", "reason": str(exc)})
+                    continue
+                if not providers.key(remediate.model_provider(model)):
+                    results.append({"repo": repo, "ghsa": ghsa, "status": "missing_key", "model": model})
+                    continue
+                outcome = remediate.start_job(directory, token, model, repo, ghsa, True)
+                results.append({"repo": repo, "ghsa": ghsa, "status": "started", "result": outcome["status"]})
+            return results
+        finally:
+            if changed:
+                save_cursor(state, cursor)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", type=Path, default=Path("state"), help="patch job state directory")
+    parser.add_argument("--data-root", type=Path, required=True, help="deployment data root")
+    parser.add_argument("--limit", type=int, default=1, help="start at most this many jobs per run")
+    parser.add_argument("--dry-run", action="store_true", help="show jobs that would be started")
+    args = parser.parse_args()
+    try:
+        results = run_once(args.state.resolve(), args.data_root.resolve(), dry_run=args.dry_run,
+                           limit=args.limit)
+    except (OSError, ValueError, RuntimeError) as exc:
+        parser.exit(1, f"Automatic patch discovery did not run: {exc}\n")
+    print(json.dumps(results, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
+import github_rate
 import model_config
 import patch_agent
 import providers
@@ -32,15 +33,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def github(token, repo, endpoint, payload=None):
-    request = urllib.request.Request(
-        f"https://api.github.com/repos/{repo}{endpoint}",
-        data=json.dumps(payload).encode() if payload is not None else None,
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
-                 "User-Agent": "tokens-4-patches", "Content-Type": "application/json",
-                 "X-GitHub-Api-Version": "2022-11-28"},
-    )
-    with urllib.request.build_opener(NoRedirect).open(request, timeout=20) as response:
-        return json.loads(response.read(1024 * 1024))
+    return github_rate.repo_json(token, repo, endpoint, payload)
 
 
 def repository(value):
@@ -205,6 +198,40 @@ def publish_revision(directory, job, save, token, repo, ghsa, edits):
     return {"status": "pull_request_opened", "url": pull_url(name, existing_pull[0])}
 
 
+def start_job(directory, token, model, repo, ghsa, publish):
+    """Run one patch job under its lock; used by the CLI and automatic discovery."""
+    status_file = directory / "job.json"
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (directory / "job.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"status": "busy"}
+        job = json.loads(status_file.read_text()) if status_file.is_file() else {}
+
+        def save(status, step=None, **result):
+            job.update(repo=repo, ghsa=ghsa, status=status, step=step, **result)
+            temp = status_file.with_suffix(".tmp")
+            temp.write_text(json.dumps(job, indent=2) + "\n")
+            temp.replace(status_file)
+
+        try:
+            save("preparing", "Checking the advisory")
+            result = run(directory, job, save, token, providers.key(model_provider(model)),
+                         model, repo, ghsa, publish)
+        except patch_agent.NeedsReview as exc:
+            result = {"status": "needs_review", "step": str(exc)}
+        except urllib.error.HTTPError as exc:
+            result = {"status": "retryable_error", "step": f"GitHub returned HTTP {exc.code} during {job.get('step') or 'advisory lookup'}."}
+            exc.close()
+        except patch_agent.AgentUnavailable as exc:
+            result = {"status": "retryable_error", "step": str(exc)}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            result = {"status": "retryable_error", "step": "Could not complete the recorded job step."}
+        save(**result)
+        return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", help="parent repository (owner/name)")
@@ -217,6 +244,7 @@ def main():
     args = parser.parse_args()
     if not repository(args.repo) or not GHSA.fullmatch(args.ghsa):
         parser.error("expected owner/repo and a GHSA ID")
+    github_rate.configure(args.state.resolve())
     identity = hashlib.sha256(f"{args.repo.casefold()}#{args.ghsa}".encode()).hexdigest()
     directory = args.state.resolve() / identity
     status_file = directory / "job.json"
@@ -230,37 +258,12 @@ def main():
         model = model_config.patch_model(args.repo, args.model)
     except ValueError as exc:
         parser.error(str(exc))
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (directory / "job.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("This patch job is already running.", file=sys.stderr)
-            return 1
-        job = json.loads(status_file.read_text()) if status_file.is_file() else {}
-
-        def save(status, step=None, **result):
-            job.update(repo=args.repo, ghsa=args.ghsa, status=status, step=step, **result)
-            temp = status_file.with_suffix(".tmp")
-            temp.write_text(json.dumps(job, indent=2) + "\n")
-            temp.replace(status_file)
-
-        try:
-            save("preparing", "Checking the advisory")
-            result = run(directory, job, save, token, providers.key(model_provider(model)),
-                         model, args.repo, args.ghsa, args.publish)
-        except patch_agent.NeedsReview as exc:
-            result = {"status": "needs_review", "step": str(exc)}
-        except urllib.error.HTTPError as exc:
-            result = {"status": "retryable_error", "step": f"GitHub returned HTTP {exc.code} during {job.get('step') or 'advisory lookup'}."}
-            exc.close()
-        except patch_agent.AgentUnavailable as exc:
-            result = {"status": "retryable_error", "step": str(exc)}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            result = {"status": "retryable_error", "step": "Could not complete the recorded job step."}
-        save(**result)
-        print(json.dumps(result, indent=2))
-        return 0 if result["status"] in ("proposal_ready", "pull_request_opened") else 1
+    result = start_job(directory, token, model, args.repo, args.ghsa, args.publish)
+    if result["status"] == "busy":
+        print("This patch job is already running.", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0 if result["status"] in ("proposal_ready", "pull_request_opened") else 1
 
 
 if __name__ == "__main__":

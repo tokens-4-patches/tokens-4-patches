@@ -108,9 +108,13 @@ A model is `provider/model`, such as `openrouter/author/model` or `zai-coding-pl
 
 In the private dashboard, **GitHub access** saves, replaces or removes the worker's GitHub token in `github.token` in that config directory. Only if the file is absent does the worker use `GITHUB_TOKEN` from its environment. The dashboard never sends a saved token back to the browser. Use a GitHub credential with access to the advisory and its temporary private fork, including write access if you intend to publish. You can also set `OPENROUTER_MODEL` and `OPENCODE_V1_BIN` in `.env`.
 
+The admin dashboard also shows the current GitHub REST rate-limit windows. Authenticated users normally get 5,000 core requests per hour and 30 search requests per minute. The worker records `X-RateLimit-*` headers from every API response and refreshes all resource families from `GET /rate_limit`; if GitHub cannot be reached it falls back to those documented limits and its own request counts. Discovery pauses while fewer than 200 core requests remain and stops a run on a `403`/`429` that reports an exhausted limit.
+
 ## Prepare and review a fix
 
-Once the maintainer accepts the report and creates a temporary private fork:
+While the scanner is running, `tokens-4-patches-patch-discover.timer` checks submitted advisories for active targets every two minutes. Once GitHub reports that the report was accepted and a separate temporary private fork exists, it starts the same patch job as the CLI and publishes a draft pull request in that fork. It starts at most one job per run and skips targets that are no longer in the project pool. Use `t4p patch-discover --dry-run` to see what it would start.
+
+Run a job by hand when you want to override the saved model, retry a stopped proposal, or start work before the timer notices:
 
 ```sh
 t4p remediate owner/repo GHSA-2345-6789-cfgh

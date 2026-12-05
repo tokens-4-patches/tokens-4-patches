@@ -16,22 +16,20 @@ import re
 import sqlite3
 import time
 import urllib.error
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
 import github_credential
+import github_rate
 import model_config
 import patch_agent
 import providers
 import remediate
 from target_visibility import atomic_text
 
-API = "https://api.github.com"
 PAGE_SIZE = 100
 MAX_PAGES = 5
-MAX_RESPONSE = 4 * 1024 * 1024
 MAX_JOB = 64 * 1024
 MAX_BRIEF = 1024 * 1024
 MAX_BODY = 4 * 1024
@@ -50,16 +48,7 @@ class FeedbackError(Exception):
 
 
 def api(token, path, payload=None):
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
-               "User-Agent": "tokens-4-patches", "X-GitHub-Api-Version": "2022-11-28"}
-    data = None
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(payload).encode()
-    request = urllib.request.Request(f"{API}{path}", data=data, headers=headers,
-                                     method="POST" if data is not None else "GET")
-    with urllib.request.build_opener(remediate.NoRedirect).open(request, timeout=20) as response:
-        return json.loads(response.read(MAX_RESPONSE))
+    return github_rate.api_json(token, path, payload)
 
 
 def me_login(token):
@@ -654,6 +643,7 @@ def process(state, directory, job, token, me, now, dry_run):
 
 def run_once(state, now=None, dry_run=False, data_root=None):
     now = time.time() if now is None else now
+    github_rate.configure(state)
     import_legacy(state, data_root)
     directories = []
     for directory in job_directories(state):
@@ -665,6 +655,11 @@ def run_once(state, now=None, dry_run=False, data_root=None):
     token = github_credential.worker_token()
     if not token:
         raise FeedbackError("Save a GitHub token in the private dashboard or set GITHUB_TOKEN.")
+    if not dry_run:
+        remaining = (github_rate.snapshot(token, state, max_age=60)
+                     .get("resources", {}).get("core", {}).get("remaining"))
+        if isinstance(remaining, int) and remaining <= 100:
+            return [{"status": "deferred", "reason": "github_rate_limit_low", "remaining": remaining}]
     me = me_login(token)
     results = []
     for directory in directories:

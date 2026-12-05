@@ -15,6 +15,7 @@ from pathlib import Path
 from string import Template
 from time import monotonic
 import github_credential
+import github_rate
 import model_catalog
 import model_config
 
@@ -254,6 +255,11 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     records['queued'] = scan_request.pending(data_root / 'state')
                     records['github_token_preview'] = github_credential.preview()
                     records['github_token_saved'] = records['github_token_preview'] is not None
+                    try:
+                        records['github_rate'] = github_rate.snapshot(
+                            github_credential.worker_token(), data_root / 'state', refresh=False)
+                    except (OSError, ValueError):
+                        records['github_rate'] = {'source': 'unavailable', 'resources': {}}
                     payload = json.dumps(records).encode()
                 except (OSError, ValueError, sqlite3.Error):
                     return self.respond(503, b'Could not read the saved projects and findings.', 'text/plain')
