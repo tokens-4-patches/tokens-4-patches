@@ -13,6 +13,31 @@ const storageKey = 't4p-admin-token';
 const reviewNames = { open: 'Open', submitted: 'Submitted', uncertain: 'Uncertain', in_flight: 'In progress', irrelevant: 'Irrelevant' };
 const idFor = row => findingsPage ? `${row.repo}#${row.id}` : row.repo;
 
+function storedToken() {
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (saved) return saved;
+    // Carry a token over from the tab-scoped storage used by older bundles.
+    const legacy = sessionStorage.getItem(storageKey);
+    if (legacy) {
+      localStorage.setItem(storageKey, legacy);
+      sessionStorage.removeItem(storageKey);
+      return legacy;
+    }
+  } catch {}
+  try {return sessionStorage.getItem(storageKey) || '';} catch {return '';}
+}
+
+function rememberToken(value) {
+  try {localStorage.setItem(storageKey, value);} catch {}
+  try {sessionStorage.removeItem(storageKey);} catch {}
+}
+
+function forgetToken() {
+  try {localStorage.removeItem(storageKey);} catch {}
+  try {sessionStorage.removeItem(storageKey);} catch {}
+}
+
 function Submission({ item, request, change, busy }) {
   const [mode, setMode] = useState('report'), [preview, setPreview] = useState(null), [advisory, setAdvisory] = useState('');
   const [loading, setLoading] = useState(false), [error, setError] = useState('');
@@ -86,9 +111,12 @@ function ProjectSettings({ row, data, busy, change, close }) {
 const runStateNames = {running: 'Running', done: 'Finished', failed: 'Failed', interrupted: 'Interrupted'};
 
 function stageName(phase) {
+  if (!phase) return 'Preparing workspace';
   const name = stageNames[Number(phase) - 1];
   return name ? `Phase ${phase}: ${name}` : 'Unknown stage';
 }
+
+const resumePoint = run => run?.phase ? stageName(run.phase) : 'the start of the run';
 
 function moment(value) {
   const when = new Date(value);
@@ -108,10 +136,15 @@ function Activity({ row, queued }) {
   return 'Idle';
 }
 
-function RunDetails({ row, close }) {
+function RunDetails({ row, busy, change, close }) {
   const dialog = useRef(null);
   const run = row.run;
   useEffect(() => {dialog.current.showModal();}, []);
+  async function resume() {
+    const start = resumePoint(run);
+    if (window.confirm(`Resume ${row.repo} from ${start}? The scanner continues with the phases saved for this target.`)
+        && await change('/api/resume', {repo: row.repo}, `${row.repo} queued to resume from ${start}.`)) close();
+  }
   return <dialog ref={dialog} onClose={close} aria-labelledby="run-heading" className="project-dialog run-dialog"><div className="stack">
     <Heading id="run-heading" level="2" size="medium">Run activity for {row.repo}</Heading>
     <BodyShort>{row.running ? 'Running now.' : 'Not running.'}
@@ -128,7 +161,11 @@ function RunDetails({ row, close }) {
         <small>{runStateNames[event.state] || event.state}{event.ts ? ` · ${moment(event.ts)}` : ''}</small>
       </li>)}</ol>
     </> : <BodyShort>No scan stage has been recorded for this target yet. Start it with Run now, or wait for the scanner.</BodyShort>}
-    <div><Button variant="secondary" onClick={close}>Close</Button></div>
+    <div className="table-actions">
+      <Button variant="secondary" onClick={close}>Close</Button>
+      {run?.state === 'interrupted' && <Button loading={busy} disabled={busy} onClick={resume}>
+        {run.phase ? `Resume from phase ${run.phase}` : 'Resume interrupted run'}</Button>}
+    </div>
   </div></dialog>;
 }
 
@@ -159,6 +196,12 @@ function Records({ data, busy, change, request, message }) {
   useEffect(() => {if (deleting && deleteAttempt && message?.error) setDeleteError(message.text);}, [deleting, deleteAttempt, message]);
   function updatePool(repo, action) {
     return change('/api/targets', {repo, action}, action === 'add' ? 'Target is in the project pool.' : 'Target removed. Saved findings were kept.');
+  }
+  function resumeInterrupted(row) {
+    const start = resumePoint(row.run);
+    if (window.confirm(`Resume ${row.repo} from ${start}? The scanner continues with the phases saved for this target.`)) {
+      change('/api/resume', {repo: row.repo}, `${row.repo} queued to resume from ${start}.`);
+    }
   }
   function visibility(row) {
     const show = row.visibility === 'Private';
@@ -201,6 +244,7 @@ function Records({ data, busy, change, request, message }) {
           <ActionMenu.Content align="end">
             {(r.run || r.running || data.queued?.includes(r.repo)) && <ActionMenu.Item onSelect={() => setInspecting(r.repo)}>Run details</ActionMenu.Item>}
             {removed ? <ActionMenu.Item variant="danger" onSelect={() => startDelete(r.repo)}>Delete permanently</ActionMenu.Item> : <>
+              {r.run?.state === 'interrupted' && <ActionMenu.Item onSelect={() => resumeInterrupted(r)}>Resume interrupted run</ActionMenu.Item>}
               <ActionMenu.Item onSelect={() => setEditing(r.repo)}>Overrides</ActionMenu.Item>
               <ActionMenu.Item variant="danger" onSelect={() => {if (confirm(`Remove ${r.repo} from the pool? Saved findings and settings will be kept.`)) updatePool(r.repo, 'remove');}}>Remove</ActionMenu.Item>
             </>}
@@ -227,7 +271,7 @@ function Records({ data, busy, change, request, message }) {
       <TextField className="grow" label="Add a target" placeholder="owner/repository" description="Enter a repository or GitHub URL. New targets start private; restored targets keep their visibility." value={target} onChange={e => setTarget(e.target.value)} required/>
       <Button type="submit" disabled={busy || !target.trim()}>Add target</Button></form>}
     {edited && <ProjectSettings row={edited} data={data} busy={busy} change={change} close={() => setEditing(null)}/>}
-    {inspected && <RunDetails row={inspected} close={() => setInspecting(null)}/>}
+    {inspected && <RunDetails row={inspected} busy={busy} change={change} close={() => setInspecting(null)}/>}
     {removedRow && <Modal open onClose={closeDelete} aria-labelledby="delete-heading">
       <Modal.Header><Heading id="delete-heading" level="2" size="medium">Permanently delete {removedRow.repo}?</Heading></Modal.Header>
       <Modal.Body><div className="stack">
@@ -266,11 +310,11 @@ function Desk() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
   function lock() {
-    sessionStorage.removeItem(storageKey);
+    forgetToken();
     setData(null); setMessage(null); setPassword('');
   }
   async function request(path, body, signal) {
-    const response = await fetch(path, {cache: 'no-store', method: body ? 'POST' : 'GET', signal, headers: {'X-Admin-Token': sessionStorage.getItem(storageKey) || '', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
+    const response = await fetch(path, {cache: 'no-store', method: body ? 'POST' : 'GET', signal, headers: {'X-Admin-Token': storedToken(), 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
     if (response.status === 401) {lock(); throw Error('Token rejected. Enter the admin token for this installation.');}
     if (!response.ok) throw Error(await response.text() || 'Request failed. Try refreshing.');
     return response.json();
@@ -286,7 +330,7 @@ function Desk() {
     } catch (error) {setMessage({error: true, text: error.message}); return false;}
     finally {setBusy(false);}
   }
-  useEffect(() => {if (sessionStorage.getItem(storageKey)) refresh();}, []);
+  useEffect(() => {if (storedToken()) refresh();}, []);
   useEffect(() => {
     if (!data || busy || !(data.queued?.length || data.projects?.some(p => p.running))) return;
     const timer = setInterval(async () => {
@@ -296,7 +340,7 @@ function Desk() {
     return () => clearInterval(timer);
   }, [data, busy]);
   function unlock(event) {
-    event.preventDefault(); sessionStorage.setItem(storageKey, password.trim()); setPassword(''); refresh();
+    event.preventDefault(); rememberToken(password.trim()); setPassword(''); refresh();
   }
   return <Shell area={findingsPage ? 'findings' : 'admin'}>
     <PageIntro title={title} description={findingsPage ? 'Review saved findings, submissions and patch progress.' : 'Manage targets, visibility and access to private advisories.'}

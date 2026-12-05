@@ -49,7 +49,8 @@ def _events(path, since):
         if not isinstance(event, dict):
             continue
         phase, state = str(event.get('phase', '')), event.get('state')
-        if phase not in PHASES or state not in STATES:
+        # An empty phase marks workspace preparation before phase 1 starts.
+        if (phase not in PHASES and phase) or state not in STATES:
             continue
         when = event.get('ts')
         if since is not None:

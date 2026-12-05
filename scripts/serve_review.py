@@ -25,6 +25,7 @@ from repo_config import parse
 import review_submission
 import report_stages
 import scan_request
+import scan_resume
 import target_purge
 
 
@@ -34,7 +35,7 @@ LOG = logging.getLogger(__name__)
 SUBMISSION_ROUTES = frozenset({'/api/submission/preview', '/api/submission/send', '/api/submission/reconcile'})
 WRITE_ROUTES = SUBMISSION_ROUTES | {
     '/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model',
-    '/api/scan-model', '/api/report-stages', '/api/run',
+    '/api/scan-model', '/api/report-stages', '/api/run', '/api/resume',
 }
 API_ROUTES = WRITE_ROUTES | {'/api/inventory', '/api/models'}
 SECTIONS = {
@@ -197,6 +198,9 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     change_pool(config, body['repo'], body['action'])
                 elif self.path == '/api/run':
                     scan_request.request(data_root / 'state', config, body['repo'])
+                elif self.path == '/api/resume':
+                    repo, phases, _ = scan_resume.queue(data_root, body['repo'])
+                    return self.respond(200, json.dumps({'repo': repo, 'phases': phases}).encode(), 'application/json')
                 elif self.path == '/api/patch-model':
                     repo = body['repo']
                     if repo is not None and (not isinstance(repo, str) or repo not in parse(config.read_text())):

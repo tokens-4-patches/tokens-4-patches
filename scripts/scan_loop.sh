@@ -99,10 +99,12 @@ run_requested() {
   [[ -d "$REQUESTS" ]] || return 0
   find "$REQUESTS" -maxdepth 1 -type f -mmin +60 -delete 2>/dev/null || true
   mkdir -p "$RUNS_DIR"
-  local marker slug rc current_repos
+  local marker slug rc current_repos request_phases resume
   for marker in "$REQUESTS"/*; do
     [[ -f "$marker" ]] || continue
     slug="$(head -n 1 -- "$marker" 2>/dev/null || true)"
+    request_phases="$(sed -n 's/^phases=//p' "$marker" 2>/dev/null | head -n 1 || true)"
+    resume="$(sed -n 's/^resume=//p' "$marker" 2>/dev/null | head -n 1 || true)"
     rm -f -- "$marker"
     if [[ -z "$slug" ]]; then
       warn "skipping empty manual run request"
@@ -113,12 +115,25 @@ run_requested() {
       warn "skipping manual run of $slug: no longer in the target list"
       continue
     fi
-    log "manual run requested from the dashboard: $slug (phases '$phases')"
+    if [[ -n "$request_phases" ]] && ! request_phases="$(PYTHONPATH="$APP/scripts" python3 -c \
+         'import schedule_config, sys; print(schedule_config.phases(sys.argv[1], True))' "$request_phases" 2>/dev/null)"; then
+      warn "skipping manual run of $slug: invalid phases"
+      continue
+    fi
+    if [[ -n "$request_phases" && "$resume" == 1 ]]; then
+      log "resuming interrupted run of $slug (phases '$request_phases')"
+    else
+      log "manual run requested from the dashboard: $slug (phases '$phases')"
+    fi
     python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$slug" > "$STATE/cycle-queue.json.tmp" \
       && mv -f "$STATE/cycle-queue.json.tmp" "$STATE/cycle-queue.json"
     write_state running 0
     rc=0
-    T4P_USE_TARGET_PHASES=1 bash "$APP/scripts/scan_target.sh" "$slug" "$phases" >>"$RUNS_DIR/runner.log" 2>&1 || rc=$?
+    if [[ -n "$request_phases" ]]; then
+      T4P_USE_TARGET_PHASES=0 bash "$APP/scripts/scan_target.sh" "$slug" "$request_phases" >>"$RUNS_DIR/runner.log" 2>&1 || rc=$?
+    else
+      T4P_USE_TARGET_PHASES=1 bash "$APP/scripts/scan_target.sh" "$slug" "$phases" >>"$RUNS_DIR/runner.log" 2>&1 || rc=$?
+    fi
     log "manual run of $slug finished (exit $rc)"
   done
 }
@@ -139,6 +154,13 @@ print(run if type(run) is int and run >= 0 else 0, code if type(code) is int els
 fi
 
 log "scanner loop started (pid $$); schedule=$SCHEDULE"
+
+# A service restart can kill a phase in progress. When automatic scanning is
+# enabled, continue those targets from the phase that was interrupted.
+if load_cfg && [[ "$enabled" == true ]]; then
+  python3 "$APP/scripts/scan_resume.py" --data-root "$ROOT" --queue-all \
+    || warn "could not queue interrupted runs (continuing)"
+fi
 
 last_models=0
 while (( stop == 0 )); do

@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 from collect_status import runner_lock_held
 from repo_config import normalize, parse
+import schedule_config
 
 DIRECTORY = 'run-now'
 
@@ -34,12 +35,23 @@ def pending(state) -> list[str]:
     return sorted(queued)
 
 
-def request(state, config, repo) -> bool:
-    """Queue one pool target; True when this call added it, False when it was already queued."""
+def request(state, config, repo, phases=None, resume=False) -> bool:
+    """Queue one pool target; True when this call added it, False when it was already queued.
+
+    ``phases`` makes the scanner run that explicit selection instead of the
+    target's saved phases. It is used to continue an interrupted run from the
+    stage where it stopped.
+    """
     try:
         slug = normalize(repo)
     except (AttributeError, ValueError):
         raise RequestError('Enter owner/name.') from None
+    selection = None
+    if phases is not None:
+        try:
+            selection = schedule_config.phases(phases, True)
+        except ValueError:
+            raise RequestError('Select valid scan phases.') from None
     state = Path(state)
     if runner_lock_held(state, 'loop.lock') is not True:
         raise RequestError('The scanner service is not running. Start it with: systemctl --user start tokens-4-patches-scan.service')
@@ -56,4 +68,8 @@ def request(state, config, repo) -> bool:
         return False
     with os.fdopen(fd, 'w', encoding='utf-8') as marker:
         marker.write(matching + '\n')
+        if selection:
+            marker.write(f'phases={selection}\n')
+            if resume:
+                marker.write('resume=1\n')
     return True

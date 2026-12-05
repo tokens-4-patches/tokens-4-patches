@@ -306,5 +306,39 @@ with open(os.environ["CATALOG_LOG"], "a") as log:
         self.assertEqual(run_log.read_text().splitlines(), ['1|owner/project|1 2 3 4'])
 
 
+    def test_scheduler_resumes_an_interrupted_run_on_startup(self):
+        app = self.home / 'app'
+        shutil.copytree(SCRIPTS, app / 'scripts')
+        run_log = self.home / 'target.log'
+        # Left without an executable bit: the loop invokes it through bash.
+        (app / 'scripts/scan_target.sh').write_text(
+            '#!/bin/sh\nIFS="|"\nprintf \'%s\\n\' "$T4P_USE_TARGET_PHASES|$*" >> "$RUN_LOG"\n')
+        (self.root / 'config/repos.txt').write_text('owner/project\n')
+        (self.root / 'config/schedule.json').write_text(json.dumps({
+            'enabled': True, 'interval_minutes': 360, 'phases': '1 2 3 4', 'run_on_start': False,
+        }))
+        work = self.root / 'runs/owner-project'
+        work.mkdir(parents=True)
+        (work / 'meta.json').write_text(json.dumps({
+            'repo': 'owner/project', 'started_at': '2026-02-01T10:00:00+00:00',
+        }))
+        (work / 'events.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in [
+            {'ts': '2026-02-01T10:01:00Z', 'phase': '2', 'state': 'done', 'exit': 0},
+            {'ts': '2026-02-01T10:02:00Z', 'phase': '3', 'state': 'running', 'exit': 0},
+        ]))
+        process = subprocess.Popen(['bash', str(app / 'scripts/scan_loop.sh')], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True,
+                                   env=self.env(T4P_POLL_SECONDS='1', T4P_CATALOG_SECONDS='0', RUN_LOG=str(run_log)))
+        self.addCleanup(process.kill)
+        self.wait_for(lambda: run_log.exists() and run_log.read_text().splitlines())
+        self.assertEqual(run_log.read_text().splitlines(), ['0|owner/project|3 4'])
+        self.assertFalse((self.root / 'state/run-now/owner%2Fproject').exists())
+        process.terminate()
+        output = process.communicate(timeout=20)[0]
+        self.assertEqual(process.returncode, 0, output)
+        self.assertIn('resuming interrupted run of owner/project', output)
+        self.assertIn('manual run of owner/project finished (exit 0)', output)
+
+
 if __name__ == '__main__':
     unittest.main()

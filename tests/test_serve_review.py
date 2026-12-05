@@ -461,6 +461,42 @@ class FindingsReviewTest(unittest.TestCase):
             self.assertEqual(status, 409)
             self.assertIn('still running', page)
 
+    def test_resume_queues_an_interrupted_run_from_its_stopped_phase(self):
+        root = self.db.parent
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('owner/project\nother/project\n')
+        (root / 'config/scan-overrides.json').write_text(json.dumps({
+            'targets': {'owner/project': {'phases': '2 3 5'}},
+        }))
+        (root / 'state').mkdir()
+        work = root / 'runs/owner-project'
+        work.mkdir(parents=True)
+        (work / 'meta.json').write_text(json.dumps({
+            'repo': 'owner/project', 'started_at': '2026-02-01T10:00:00+00:00',
+        }))
+        (work / 'events.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in [
+            {'ts': '2026-02-01T10:01:00Z', 'phase': '2', 'state': 'done', 'exit': 0},
+            {'ts': '2026-02-01T10:02:00Z', 'phase': '3', 'state': 'running', 'exit': 0},
+        ]))
+        headers = self.start_admin(root)
+
+        def post(repo):
+            return self.request('POST', '/api/resume', headers, json.dumps({'repo': repo}))
+
+        with (root / 'state/loop.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            status, _, page = post('owner/project')
+            self.assertEqual(status, 200, page)
+            self.assertEqual(json.loads(page), {'repo': 'owner/project', 'phases': '3 5'})
+            marker = root / 'state/run-now/owner%2Fproject'
+            self.assertEqual(marker.read_text().splitlines(), ['owner/project', 'phases=3 5', 'resume=1'])
+            self.assertEqual(post('owner/project')[0], 200)
+            self.assertEqual(marker.read_text().splitlines(), ['owner/project', 'phases=3 5', 'resume=1'])
+            status, _, page = post('other/project')
+            self.assertEqual(status, 409)
+            self.assertIn('No interrupted run', page)
+            self.assertEqual(self.request('POST', '/api/resume', body=json.dumps({'repo': 'owner/project'}))[0], 401)
+
     def test_run_now_queues_only_pool_targets_while_the_scanner_runs(self):
         root = self.db.parent
         self.enterContext(patch.dict('os.environ', XDG_CONFIG_HOME=str(root)))
