@@ -218,6 +218,14 @@ class PatchFeedbackTest(unittest.TestCase):
         self.assertEqual(result[0]["status"], "advisory_closed")
         comments.assert_not_called()
 
+    def test_a_pr_reply_falls_back_to_the_advisory_when_the_fork_is_read_only(self):
+        with patch.object(patch_feedback.patch_messages, "post_comment",
+                          side_effect=[patch_feedback.patch_messages.SurfaceUnavailable("read only"), True]) as post:
+            result = patch_feedback.deliver_reply(
+                "token", self.job, [], "worker", "Updated.", "<!-- marker -->", "pr", self.directory)
+        self.assertTrue(result)
+        self.assertEqual(post.call_args_list[1].args[1], "advisory")
+
     def test_a_revision_reply_is_queued_with_an_idempotency_marker(self):
         self.job["url"] = "https://github.com/owner/project-ghsa-2345-6789-cfgh/pull/1"
         with patch.object(patch_feedback, "deliver_reply", return_value=True) as deliver:

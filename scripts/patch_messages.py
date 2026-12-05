@@ -19,6 +19,10 @@ MESSAGE_TABLE = "patch_messages"
 SENDING_TTL = 600
 MAX_ATTEMPTS = 5
 RETRY_SECONDS = 120
+class SurfaceUnavailable(ValueError):
+    """The channel exists for readers but GitHub forbids API writes to it."""
+
+
 SCHEMA = f"""CREATE TABLE IF NOT EXISTS {MESSAGE_TABLE} (
     message_key TEXT PRIMARY KEY,
     job_key TEXT NOT NULL,
@@ -236,7 +240,13 @@ def _post_graphql_comment(token, repo, number, body, api):
     query = ("mutation($subjectId:ID!,$body:String!){"
              " addComment(input:{subjectId:$subjectId,body:$body}){ commentEdge { node { id } } } }")
     data = api(token, "/graphql", {"query": query, "variables": {"subjectId": subject, "body": body}})
-    if not isinstance(data, dict) or data.get("errors"):
+    if not isinstance(data, dict):
+        raise ValueError("GitHub did not accept the pull request comment.")
+    errors = data.get("errors")
+    if errors:
+        if any("workspace repositories" in str(item.get("message", "")).lower()
+               for item in errors if isinstance(item, dict)):
+            raise SurfaceUnavailable("GitHub does not accept comments on this temporary fork pull request.")
         raise ValueError("GitHub did not accept the pull request comment.")
 
 

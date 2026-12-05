@@ -113,12 +113,25 @@ def reply_body(reply, files, url, revision):
 
 
 def deliver_reply(token, job, items, me, body, marker, surface="advisory", directory=None):
+    event = f"reply:{surface}:{job.get('reply_revision', job.get('revision', ''))}"
     try:
         return patch_messages.post_comment(
             token, surface, job, body, api=api,
             state=directory.parent if directory is not None else None,
-            event=f"reply:{surface}:{job.get('reply_revision', job.get('revision', ''))}",
-            marker=marker, items=items)
+            event=event, marker=marker, items=items)
+    except patch_messages.SurfaceUnavailable:
+        if surface != "pr":
+            return False
+        # Temporary-fork PRs are readable but not writable through the API.
+        # Keep the maintainer informed on the advisory thread instead.
+        body = f"From the pull request conversation:\n\n{body}"
+        try:
+            return patch_messages.post_comment(
+                token, "advisory", job, body, api=api,
+                state=directory.parent if directory is not None else None,
+                event=event.replace(":pr:", ":advisory:", 1), marker=marker, items=items)
+        except (OSError, ValueError):
+            return False
     except urllib.error.HTTPError as exc:
         exc.close()
         return False
@@ -134,6 +147,18 @@ def acknowledge(token, job, surface, revision, directory, items=None):
         return patch_messages.post_comment(
             token, surface, job, body, api=api,
             state=directory.parent, event=f"ack:{surface}:{revision}", marker=marker, items=items)
+    except patch_messages.SurfaceUnavailable:
+        if surface != "pr":
+            return False
+        marker = f"<!-- t4p-ack:{revision}:advisory -->"
+        body = ("Working on it! :)\n\nI'll update the patch and reply here when it's ready. "
+                "The temporary fork does not accept API comments on the pull request.\n\n" + marker)
+        try:
+            return patch_messages.post_comment(
+                token, "advisory", job, body, api=api, state=directory.parent,
+                event=f"ack:advisory:{revision}", marker=marker, items=items)
+        except (OSError, ValueError):
+            return False
     except urllib.error.HTTPError as exc:
         exc.close()
     except (OSError, ValueError):
