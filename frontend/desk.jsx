@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Accordion, BodyShort, Button, Heading, Link, Modal, Pagination, Select, Switch, TextField } from '@navikt/ds-react';
+import { ActionMenu, Accordion, BodyShort, Button, Heading, Link, Modal, Pagination, Select, Switch, TextField } from '@navikt/ds-react';
+import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
 import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
 import { StageCards } from './stages';
@@ -135,13 +136,26 @@ function Records({ data, busy, change, request, message }) {
     {id: 'count', header: 'Findings', align: 'right'},
     {id: 'running', header: 'Activity', bodyCell: r => r.running ? 'Running' : data.queued?.includes(r.repo) ? 'Queued' : 'Idle'},
     {id: 'spend', header: 'Est. spend', align: 'right', bodyCell: r => Number.isFinite(r.spend) ? formatUsd(r.spend) : '—'},
-    {id: 'actions', header: 'Actions', bodyCell: r => r.visibility === 'Unlisted'
-      ? <div className="table-actions"><Button size="small" variant="secondary" disabled={busy} onClick={() => updatePool(r.repo, 'add')}>Restore target</Button>
-        <Button size="small" variant="danger" disabled={busy} onClick={() => startDelete(r.repo)}>Delete permanently</Button></div>
-      : <div className="table-actions"><Button size="small" variant="secondary" disabled={busy || r.running || data.queued?.includes(r.repo) || serviceDown}
-          onClick={() => {if (confirm(`Run ${r.repo} now with its saved phases? Each phase uses its saved model.`)) change('/api/run', {repo: r.repo}, `${r.repo} queued. The scanner service picks it up within about ten seconds.`);}}>Run now</Button>
-        <Button size="small" variant="secondary" disabled={busy} onClick={() => setEditing(r.repo)}>Overrides</Button>
-        <Button size="small" variant="tertiary" disabled={busy} onClick={() => {if (confirm(`Remove ${r.repo} from the pool? Saved findings and settings will be kept.`)) updatePool(r.repo, 'remove');}}>Remove</Button></div>},
+    {id: 'actions', header: 'Actions', bodyCell: r => {
+      const removed = r.visibility === 'Unlisted';
+      return <div className="table-actions">
+        {removed ? <Button size="small" variant="secondary" disabled={busy} onClick={() => updatePool(r.repo, 'add')}>Restore target</Button>
+          : <Button size="small" variant="secondary" disabled={busy || r.running || data.queued?.includes(r.repo) || serviceDown}
+            onClick={() => {if (confirm(`Run ${r.repo} now with its saved phases? Each phase uses its saved model.`)) change('/api/run', {repo: r.repo}, `${r.repo} queued. The scanner service picks it up within about ten seconds.`);}}>Run now</Button>}
+        <ActionMenu size="small">
+          <ActionMenu.Trigger>
+            <Button size="small" variant="tertiary" disabled={busy} data-disable-keyboard-nav="true"
+              aria-label={`More actions for ${r.repo}`} icon={<MenuElipsisVerticalIcon aria-hidden/>}/>
+          </ActionMenu.Trigger>
+          <ActionMenu.Content align="end">
+            {removed ? <ActionMenu.Item variant="danger" onSelect={() => startDelete(r.repo)}>Delete permanently</ActionMenu.Item> : <>
+              <ActionMenu.Item onSelect={() => setEditing(r.repo)}>Overrides</ActionMenu.Item>
+              <ActionMenu.Item variant="danger" onSelect={() => {if (confirm(`Remove ${r.repo} from the pool? Saved findings and settings will be kept.`)) updatePool(r.repo, 'remove');}}>Remove</ActionMenu.Item>
+            </>}
+          </ActionMenu.Content>
+        </ActionMenu>
+      </div>;
+    }},
   ];
   const gridColumns = columns.map(c => ({bodyCell: r => r[c.id], isSortable: c.id !== 'actions', ...c}));
   const search = query.trim().toLowerCase();
@@ -152,7 +166,7 @@ function Records({ data, busy, change, request, message }) {
   const label = findingsPage ? 'Findings' : 'Projects';
   const detailsPanel = {expandedRowIds: expanded, onExpandedRowIdsChange: setExpanded, getContent: item => <FindingDetail key={idFor(item)} item={item} busy={busy} change={change} request={request}/>};
   return <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'} action={!findingsPage && <SpendTotal amount={data.total_spend_usd}/>}>
-    <FilterableGrid label={label} query={query} onQueryChange={q => {setQuery(q); setPage(1);}} data={rows.slice((current - 1) * 20, current * 20)} columns={gridColumns}
+    <FilterableGrid label={label} className={findingsPage ? undefined : 'project-grid'} query={query} onQueryChange={q => {setQuery(q); setPage(1);}} data={rows.slice((current - 1) * 20, current * 20)} columns={gridColumns}
       filters={findingsPage && <Select size="small" label="Review decision" hideLabel value={filter} onChange={e => {setFilter(e.target.value); setPage(1);}}><option value="">All decisions</option>{Object.entries(reviewNames).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</Select>}
       defaultSettings={gridDefaults(gridColumns)} getRowId={idFor} tableProps={{layout: 'auto', sorting: {sortOrder, onSortOrderChange: value => {setSort(value); setPage(1);}}, ...(findingsPage && {detailsPanel}), emptyContent: `No matching ${label.toLowerCase()}.`}} />
     {pages > 1 && <Pagination className="findings-pagination" page={current} count={pages} onPageChange={setPage} srHeading={{tag: 'h2', text: 'Record pages'}} />}

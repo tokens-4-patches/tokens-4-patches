@@ -6,7 +6,7 @@ export const gridDefaults = columns => ({
   rowDensity: "standard",
   textSize: "small",
   zebraStripes: false,
-  columnDividers: false,
+  columnDividers: true,
   truncateContent: false,
   columnDisplay: columns.map(column => ({ id: column.id, visible: column.isRowHeader || column.id === "actions" ? "always" : true })),
 });
@@ -46,7 +46,7 @@ export function FilterableGrid({ label, query, onQueryChange, filters, tableProp
         placeholder={filterLabel} clearButtonLabel="Clear filter" value={query} onChange={onQueryChange} />
       {filters && <div className="toolbar-filters">{filters}</div>}
       <div className="table-preferences">
-        <DataGrid.Preferences aria-label={`Customize ${label.toLowerCase()} table`}>Table settings</DataGrid.Preferences>
+        <DataGrid.Preferences aria-label={`Customize ${label.toLowerCase()} table`} fields={{columnDividers: false}}>Table settings</DataGrid.Preferences>
       </div>
     </div>
     <DataGrid.Table aria-label={label} {...tableProps} />
