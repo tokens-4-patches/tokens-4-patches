@@ -1,3 +1,4 @@
+import fcntl
 import http.client
 import json
 import sqlite3
@@ -334,6 +335,113 @@ class FindingsReviewTest(unittest.TestCase):
             db.execute('CREATE TABLE IF NOT EXISTS reviews (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)')
             db.execute('INSERT INTO reviews VALUES (?, ?)', ('unlisted/project#CC-04', '{"status":"irrelevant"}'))
         self.assertEqual(automatic(root, self.db, 'advisory', 5), empty)
+
+    def test_removed_target_is_purged_but_a_pool_or_running_target_is_kept(self):
+        root = self.db.parent
+        self.enterContext(patch.dict('os.environ', XDG_CONFIG_HOME=str(root)))
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('owner/project\nother/project\n')
+        work = root / 'runs/owner-project'
+        finding = work / 'itemdb/findings/PENDING/CC-01-example.md'
+        finding.parent.mkdir(parents=True)
+        (work / 'meta.json').write_text('{"repo":"owner/project"}')
+        finding.write_text('---\ntitle: Example\n---\n## Summary\nExample.\n')
+        tools = root / 'state/codeql-tools'
+        tools.mkdir(parents=True)
+        (tools / 'codeql').write_text('fixture')
+        (work / '.tools').symlink_to(tools)
+        clone = root / 'targets/owner-project'
+        clone.mkdir(parents=True)
+        (clone / 'README.md').write_text('fixture')
+        (root / 'config/target-visibility.json').write_text(json.dumps({'owner/project': True, 'other/project': False}))
+        (root / 'config/scan-overrides.json').write_text(json.dumps({
+            'global_phase_models': {'1': 'openrouter/vendor/global'},
+            'targets': {'owner/project': {'phases': '1 2'}}}))
+        with closing(sqlite3.connect(self.db)) as db, db:
+            for table in ('reviews', 'submissions'):
+                db.execute(f'CREATE TABLE {table} (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)')
+            db.execute('INSERT INTO reviews VALUES (?, ?)', ('owner/project#CC-01', '{"status":"irrelevant"}'))
+            db.execute('INSERT INTO reviews VALUES (?, ?)', ('other/project#CC-01', '{"status":"irrelevant"}'))
+            db.execute('INSERT INTO submissions VALUES (?, ?)', ('owner/project#CC-02', '{"status":"submitted"}'))
+        previews = root / 'state/advisories'
+        previews.mkdir(parents=True)
+        (previews / 'owner-project--CC-01.json').write_text('{}')
+        (previews / 'other-project--CC-01.json').write_text('{}')
+        job = root / 'private-job'
+        job.mkdir()
+        (job / 'job.json').write_text('{"repo": "owner/project"}')
+        saved = model_config.patch_model_path('owner/project')
+        model_config.save(saved, 'openrouter/vendor/custom')
+        headers = self.start_admin(root, jobs=root)
+
+        def post(action, repo='owner/project'):
+            return self.request('POST', '/api/targets', headers, json.dumps({'repo': repo, 'action': action}))
+
+        status, _, page = post('delete')
+        self.assertEqual(status, 409)
+        self.assertIn('Remove the target from the pool', page)
+        self.assertTrue(work.is_dir() and clone.is_dir() and job.is_dir() and saved.is_file())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reviews WHERE finding_key LIKE 'owner/project#%'").fetchone()[0], 1)
+        self.assertIn('owner/project', json.loads((root / 'config/target-visibility.json').read_text()))
+
+        self.assertEqual(post('remove')[0], 200)
+        status, _, page = post('delete')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(page), {'removed': {'records': 2, 'previews': 1, 'patch_jobs': 1,
+                                                        'workspace': True, 'clone': True}})
+        self.assertFalse(work.exists() or clone.exists() or job.exists() or saved.exists())
+        self.assertEqual(sorted(p.name for p in previews.iterdir()), ['other-project--CC-01.json'])
+        overrides = json.loads((root / 'config/scan-overrides.json').read_text())
+        self.assertEqual(overrides['global_phase_models'], {'1': 'openrouter/vendor/global'})
+        self.assertNotIn('owner/project', overrides['targets'])
+        self.assertEqual(json.loads((root / 'config/target-visibility.json').read_text()), {'other/project': False})
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reviews WHERE finding_key LIKE 'owner/project#%'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM submissions WHERE finding_key LIKE 'owner/project#%'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT finding_key FROM reviews").fetchall(), [('other/project#CC-01',)])
+        self.assertEqual((tools / 'codeql').read_text(), 'fixture')
+        projects = json.loads(self.request(route='/api/inventory', headers=headers)[2])['projects']
+        self.assertNotIn('owner/project', [project['repo'] for project in projects])
+
+        other = root / 'runs/other-project'
+        other.mkdir(parents=True)
+        (other / 'meta.json').write_text('{"repo":"other/project"}')
+        self.assertEqual(post('remove', 'other/project')[0], 200)
+        with (other / '.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            status, _, page = post('delete', 'other/project')
+            self.assertEqual(status, 409)
+            self.assertIn('still running', page)
+
+    def test_run_now_queues_only_pool_targets_while_the_scanner_runs(self):
+        root = self.db.parent
+        self.enterContext(patch.dict('os.environ', XDG_CONFIG_HOME=str(root)))
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('owner/project\n')
+        headers = self.start_admin(root)
+
+        def post(repo, auth=headers):
+            return self.request('POST', '/api/run', auth, json.dumps({'repo': repo}))
+
+        status, _, page = post('owner/project')
+        self.assertEqual(status, 409)
+        self.assertIn('scanner service is not running', page)
+        (root / 'state').mkdir()
+        marker = root / 'state/run-now/owner%2Fproject'
+        with (root / 'state/loop.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(post('owner/project')[0], 200)
+            self.assertEqual(marker.read_text(), 'owner/project\n')
+            self.assertEqual(post('Owner/Project')[0], 200)
+            self.assertEqual([p.name for p in marker.parent.iterdir()], ['owner%2Fproject'])
+            inventory = json.loads(self.request(route='/api/inventory', headers=headers)[2])
+            self.assertEqual(inventory['queued'], ['owner/project'])
+            status, _, page = post('nope/project')
+            self.assertEqual(status, 409)
+            self.assertIn('project pool', page)
+            self.assertEqual(post('bad')[0], 409)
+            self.assertEqual(self.request('POST', '/api/run', body=json.dumps({'repo': 'owner/project'}))[0], 401)
 
 
 if __name__ == '__main__':

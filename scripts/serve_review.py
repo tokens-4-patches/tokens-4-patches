@@ -22,6 +22,8 @@ from target_visibility import change_pool, set_public
 from repo_config import parse
 import review_submission
 import report_stages
+import scan_request
+import target_purge
 
 
 ASSETS = Path(__file__).resolve().parents[1] / 'review'
@@ -144,10 +146,11 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
             if data_root is None:
                 return self.respond(501, b'This summary is read-only.', 'text/plain')
             submissions = {'/api/submission/preview', '/api/submission/send', '/api/submission/reconcile'}
-            if self.path not in submissions and self.path not in ('/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model', '/api/scan-model', '/api/report-stages'):
+            if self.path not in submissions and self.path not in ('/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model', '/api/scan-model', '/api/report-stages', '/api/run'):
                 return self.respond(404, b'Page not found.', 'text/plain')
             if not self.authorized():
                 return
+            body = None
             try:
                 length = int(self.headers.get('Content-Length', 0))
                 if not 0 < length <= 4096 or self.headers.get_content_type() != 'application/json':
@@ -165,7 +168,12 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 elif self.path == '/api/github-token':
                     github_credential.store(body['token'])
                 elif self.path == '/api/targets':
+                    if body['action'] == 'delete':
+                        result = target_purge.purge(data_root, db_path, body['repo'], jobs)
+                        return self.respond(200, json.dumps({'removed': result}).encode(), 'application/json')
                     change_pool(config, body['repo'], body['action'])
+                elif self.path == '/api/run':
+                    scan_request.request(data_root / 'state', config, body['repo'])
                 elif self.path == '/api/patch-model':
                     repo = body['repo']
                     if repo is not None and (not isinstance(repo, str) or repo not in parse(config.read_text())):
@@ -181,6 +189,8 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     set_public(config, body['repo'], body['public'])
                 else:
                     set_decision(data_root, db_path, body['repo'], body['id'], body['decision'])
+            except (target_purge.PurgeError, scan_request.RequestError) as exc:
+                return self.respond(409, str(exc).encode(), 'text/plain')
             except (KeyError, TypeError, ValueError):
                 if self.path == '/api/github-token':
                     return self.respond(400, b'Enter a GitHub token of 16 to 512 characters without spaces.', 'text/plain')
@@ -190,6 +200,8 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     return self.respond(400, b'Use provider/model, for example openrouter/author/model or zai-coding-plan/glm-5.4, or clear the field to inherit.', 'text/plain')
                 return self.respond(409, b'Change rejected. Refresh the list and check the current state.', 'text/plain')
             except (OSError, sqlite3.Error):
+                if isinstance(body, dict) and self.path == '/api/targets' and body.get('action') == 'delete':
+                    return self.respond(503, b'The target could not be fully deleted. Check the data root and try again.', 'text/plain')
                 return self.respond(503, b'The decision could not be saved.', 'text/plain')
             self.respond(200, b'{}', 'application/json')
 
@@ -212,6 +224,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                         stages['service'] = public_cycle(data_root / 'state', None)['status']
                         stages['docker'] = os.access(DOCKER_SOCKET, os.R_OK | os.W_OK)
                     records['stages'] = stages
+                    records['queued'] = scan_request.pending(data_root / 'state')
                     records['github_token_preview'] = github_credential.preview()
                     records['github_token_saved'] = records['github_token_preview'] is not None
                     payload = json.dumps(records).encode()

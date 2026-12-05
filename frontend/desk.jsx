@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BodyShort, Button, Heading, Link, Pagination, Select, TextField } from '@navikt/ds-react';
+import { Accordion, BodyShort, Button, Heading, Link, Modal, Pagination, Select, Switch, TextField } from '@navikt/ds-react';
 import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
 import { StageCards } from './stages';
@@ -82,7 +82,15 @@ function ProjectSettings({ row, data, busy, change, close }) {
   </div></dialog>;
 }
 
-function Records({ data, busy, change, request }) {
+function deletionSummary(repo, result) {
+  const removed = result?.removed || {};
+  const counts = [['records', 'record'], ['previews', 'preview'], ['patch_jobs', 'patch job']]
+    .filter(([key]) => removed[key]).map(([key, noun]) => `${removed[key]} ${noun}${removed[key] === 1 ? '' : 's'}`);
+  const parts = [...counts, ...(removed.workspace ? ['workspace'] : []), ...(removed.clone ? ['clone'] : [])];
+  return `Deleted ${repo}: ${parts.length ? parts.join(', ') : 'nothing was left to delete'}.`;
+}
+
+function Records({ data, busy, change, request, message }) {
   const [query, setQuery] = useState(() => new URLSearchParams(location.search).get('project') || '');
   const [filter, setFilter] = useState('');
   const [sortOrder, setSort] = useState([{columnId: findingsPage ? 'created_at' : 'repo', direction: findingsPage ? 'desc' : 'asc'}]);
@@ -90,7 +98,13 @@ function Records({ data, busy, change, request }) {
   const [page, setPage] = useState(1);
   const [target, setTarget] = useState('');
   const [editing, setEditing] = useState(null);
+  const [deleting, setDeleting] = useState(null);
+  const [deleteAttempt, setDeleteAttempt] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const edited = editing && data.projects.find(r => r.repo === editing && r.visibility !== 'Unlisted');
+  const removedRow = deleting && data.projects.find(r => r.repo === deleting);
+  const serviceDown = ['offline', 'unavailable'].includes(data.stages?.service);
+  useEffect(() => {if (deleting && deleteAttempt && message?.error) setDeleteError(message.text);}, [deleting, deleteAttempt, message]);
   function updatePool(repo, action) {
     return change('/api/targets', {repo, action}, action === 'add' ? 'Target is in the project pool.' : 'Target removed. Saved findings were kept.');
   }
@@ -100,18 +114,32 @@ function Records({ data, busy, change, request }) {
       change('/api/visibility', {repo: row.repo, public: show}, 'Project visibility saved.');
     }
   }
+  function startDelete(repo) {
+    setDeleteError(''); setDeleteAttempt(false); setDeleting(repo);
+  }
+  function closeDelete() {
+    setDeleting(null); setDeleteError(''); setDeleteAttempt(false);
+  }
+  async function deleteTarget(repo) {
+    setDeleteError(''); setDeleteAttempt(true);
+    if (await change('/api/targets', {repo, action: 'delete'}, result => deletionSummary(repo, result))) closeDelete();
+  }
   const columns = findingsPage ? [
     {id: 'title', header: 'Finding', isRowHeader: true, bodyCell: r => <span className="cell-stack"><strong>{r.title}</strong><small>{r.id}</small></span>},
     {id: 'repo', header: 'Project'}, {id: 'state', header: 'Status'},
     {id: 'review', header: 'Review', bodyCell: r => reviewNames[r.review]}, {id: 'created_at', header: 'Created', bodyCell: r => r.created_at?.slice(0, 10) || 'Unknown'},
   ] : [
     {id: 'repo', header: 'Project', isRowHeader: true, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
-    {id: 'visibility', header: 'Public listing'}, {id: 'count', header: 'Findings', align: 'right'},
-    {id: 'running', header: 'Activity', bodyCell: r => r.running ? 'Running' : 'Idle'},
+    {id: 'visibility', header: 'Public listing', bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'
+      : <Switch className="visibility-switch" size="small" checked={r.visibility === 'Public'} disabled={busy} onChange={() => visibility(r)}>{r.visibility}</Switch>},
+    {id: 'count', header: 'Findings', align: 'right'},
+    {id: 'running', header: 'Activity', bodyCell: r => r.running ? 'Running' : data.queued?.includes(r.repo) ? 'Queued' : 'Idle'},
     {id: 'spend', header: 'Est. spend', align: 'right', bodyCell: r => Number.isFinite(r.spend) ? formatUsd(r.spend) : '—'},
     {id: 'actions', header: 'Actions', bodyCell: r => r.visibility === 'Unlisted'
-      ? <Button size="small" variant="secondary" disabled={busy} onClick={() => updatePool(r.repo, 'add')}>Restore target</Button>
-      : <div className="table-actions"><Button size="small" variant="secondary" disabled={busy} onClick={() => visibility(r)}>{r.visibility === 'Private' ? 'Show publicly' : 'Hide'}</Button>
+      ? <div className="table-actions"><Button size="small" variant="secondary" disabled={busy} onClick={() => updatePool(r.repo, 'add')}>Restore target</Button>
+        <Button size="small" variant="danger" disabled={busy} onClick={() => startDelete(r.repo)}>Delete permanently</Button></div>
+      : <div className="table-actions"><Button size="small" variant="secondary" disabled={busy || r.running || data.queued?.includes(r.repo) || serviceDown}
+          onClick={() => {if (confirm(`Run ${r.repo} now with its saved phases? Each phase uses its saved model.`)) change('/api/run', {repo: r.repo}, `${r.repo} queued. The scanner service picks it up within about ten seconds.`);}}>Run now</Button>
         <Button size="small" variant="secondary" disabled={busy} onClick={() => setEditing(r.repo)}>Overrides</Button>
         <Button size="small" variant="tertiary" disabled={busy} onClick={() => {if (confirm(`Remove ${r.repo} from the pool? Saved findings and settings will be kept.`)) updatePool(r.repo, 'remove');}}>Remove</Button></div>},
   ];
@@ -128,10 +156,26 @@ function Records({ data, busy, change, request }) {
       filters={findingsPage && <Select size="small" label="Review decision" hideLabel value={filter} onChange={e => {setFilter(e.target.value); setPage(1);}}><option value="">All decisions</option>{Object.entries(reviewNames).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</Select>}
       defaultSettings={gridDefaults(gridColumns)} getRowId={idFor} tableProps={{layout: 'auto', sorting: {sortOrder, onSortOrderChange: value => {setSort(value); setPage(1);}}, ...(findingsPage && {detailsPanel}), emptyContent: `No matching ${label.toLowerCase()}.`}} />
     {pages > 1 && <Pagination className="findings-pagination" page={current} count={pages} onPageChange={setPage} srHeading={{tag: 'h2', text: 'Record pages'}} />}
+    {!findingsPage && serviceDown && <BodyShort size="small" className="muted table-note">The scanner service is not running, so targets cannot be started from here. Start it with: systemctl --user start tokens-4-patches-scan.service</BodyShort>}
     {!findingsPage && <form className="form-row add-target" onSubmit={async e => {e.preventDefault(); if (await updatePool(target.trim(), 'add')) setTarget('');}}>
       <TextField className="grow" label="Add a target" placeholder="owner/repository" description="Enter a repository or GitHub URL. New targets start private; restored targets keep their visibility." value={target} onChange={e => setTarget(e.target.value)} required/>
       <Button type="submit" disabled={busy || !target.trim()}>Add target</Button></form>}
     {edited && <ProjectSettings row={edited} data={data} busy={busy} change={change} close={() => setEditing(null)}/>}
+    {removedRow && <Modal open onClose={closeDelete} aria-labelledby="delete-heading">
+      <Modal.Header><Heading id="delete-heading" level="2" size="medium">Permanently delete {removedRow.repo}?</Heading></Modal.Header>
+      <Modal.Body><div className="stack">
+        <BodyShort>This cannot be undone. Removing a target keeps its records; deleting them erases the following from this host:</BodyShort>
+        <ul className="delete-list">
+          <li>{removedRow.count ? `${removedRow.count} saved findings and their review and submission records` : 'Saved findings and their review and submission records'}</li>
+          <li>The scan workspace (source snapshot, evidence, report) and the target clone</li>
+          <li>Scan overrides, public visibility and the patch model override</li>
+          <li>Submission previews and saved patch jobs</li>
+        </ul>
+        <BodyShort>Reports already sent to GitHub are not affected.</BodyShort>
+        {deleteError && <BodyShort role="alert">{deleteError}</BodyShort>}
+      </div></Modal.Body>
+      <Modal.Footer><Button variant="danger" disabled={busy} onClick={() => deleteTarget(removedRow.repo)}>Delete permanently</Button><Button variant="secondary" onClick={closeDelete}>Cancel</Button></Modal.Footer>
+    </Modal>}
   </Panel>;
 }
 
@@ -170,28 +214,43 @@ function Desk() {
       const result = path && await request(path, body);
       setData(await request('/api/inventory'));
       if (path === '/api/submission/send' && result.status !== 'submitted') throw Error(result.status === 'uncertain' ? 'Outcome unknown. Check GitHub before reconciling.' : `GitHub rejected the submission (HTTP ${result.code}).`);
-      if (success) setMessage({text: success});
+      if (success) setMessage({text: typeof success === 'function' ? success(result) : success});
       return true;
     } catch (error) {setMessage({error: true, text: error.message}); return false;}
     finally {setBusy(false);}
   }
   useEffect(() => {if (sessionStorage.getItem(storageKey)) refresh();}, []);
+  useEffect(() => {
+    if (!data || busy || !(data.queued?.length || data.projects?.some(p => p.running))) return;
+    const timer = setInterval(async () => {
+      try {setData(await request('/api/inventory'));}
+      catch (error) {setMessage({error: true, text: error.message});}
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [data, busy]);
   function unlock(event) {
     event.preventDefault(); sessionStorage.setItem(storageKey, password.trim()); setPassword(''); refresh();
   }
   return <Shell area={findingsPage ? 'findings' : 'admin'}>
-    <PageIntro title={title} description={findingsPage ? 'Review saved findings, submissions and patch progress.' : 'Manage project visibility and access to private advisories.'}
+    <PageIntro title={title} description={findingsPage ? 'Review saved findings, submissions and patch progress.' : 'Manage targets, visibility and access to private advisories.'}
       action={data && <div className="table-actions"><Button variant="secondary" loading={busy} onClick={() => refresh()}>Refresh</Button><Button variant="tertiary" disabled={busy} onClick={lock}>Lock</Button></div>}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy}/>{!findingsPage && <>
-        <Panel title="Model providers" description="Provider keys stay in ~/.config/tokens-4-patches/.env, which only the scanner and the patch worker read. This dashboard never receives them."><ModelProviderStatus/></Panel>
-        <Panel title="Scanner stages"><ModelCatalogStatus/><StageCards profile={data.stages} busy={busy} change={refresh}/>
-          {data.stages && <div className="default-scan-model"><Heading level="3" size="small">Default scan model</Heading>
-            <ModelForm saved={data.stages.base_saved} busy={busy} change={refresh} endpoint="/api/scan-model" label="Default scan model"
-              description={`Used by every phase that does not save a model of its own. Leave blank to use the built-in default: ${data.stages.base_default}.`}/></div>}</Panel>
-        <Panel title="Patch settings"><ModelCatalogStatus/><ModelForm saved={data.default_model} busy={busy} change={refresh}/></Panel>
-        <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/></>}</ModelCatalogProvider>}
+      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <Accordion className="settings-accordion">
+        <Accordion.Item>
+          <Accordion.Header>Settings</Accordion.Header>
+          <Accordion.Content>
+            <BodyShort className="muted settings-summary">Scanner stages, models, patch settings and GitHub access. Set once and leave.</BodyShort>
+            <Panel title="Model providers" description="Provider keys stay in ~/.config/tokens-4-patches/.env, which only the scanner and the patch worker read. This dashboard never receives them."><ModelProviderStatus/></Panel>
+            <Panel title="Scanner stages"><ModelCatalogStatus/><StageCards profile={data.stages} busy={busy} change={refresh}/>
+              {data.stages && <div className="default-scan-model"><Heading level="3" size="small">Default scan model</Heading>
+                <ModelForm saved={data.stages.base_saved} busy={busy} change={refresh} endpoint="/api/scan-model" label="Default scan model"
+                  description={`Used by every phase that does not save a model of its own. Leave blank to use the built-in default: ${data.stages.base_default}.`}/></div>}</Panel>
+            <Panel title="Patch settings"><ModelCatalogStatus/><ModelForm saved={data.default_model} busy={busy} change={refresh}/></Panel>
+            <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/>
+          </Accordion.Content>
+        </Accordion.Item>
+      </Accordion>}</ModelCatalogProvider>}
   </Shell>;
 }
 createRoot(document.getElementById('root')).render(<Desk/>);

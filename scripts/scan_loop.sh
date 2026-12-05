@@ -14,6 +14,7 @@ CATALOG_SECONDS="${T4P_CATALOG_SECONDS:-600}"
 
 STATE="$ROOT/state"
 SCHEDULE="$ROOT/config/schedule.json"
+REQUESTS="$STATE/run-now"
 mkdir -p "$STATE"
 
 # One loop at a time. The lock is released automatically on exit or crash.
@@ -92,6 +93,36 @@ run_cycle() {
   log "cycle done (exit $rc); next run at $(date -u -d "@$next_run" +%Y-%m-%dT%H:%M:%SZ)"
 }
 
+# Manual runs queued from the dashboard. The scanner service is the only
+# process with provider keys, so it claims and runs each request itself.
+run_requested() {
+  [[ -d "$REQUESTS" ]] || return 0
+  find "$REQUESTS" -maxdepth 1 -type f -mmin +60 -delete 2>/dev/null || true
+  mkdir -p "$RUNS_DIR"
+  local marker slug rc current_repos
+  for marker in "$REQUESTS"/*; do
+    [[ -f "$marker" ]] || continue
+    slug="$(head -n 1 -- "$marker" 2>/dev/null || true)"
+    rm -f -- "$marker"
+    if [[ -z "$slug" ]]; then
+      warn "skipping empty manual run request"
+      continue
+    fi
+    if ! current_repos="$(python3 "$APP/scripts/repo_config.py" --config "$ROOT/config/repos.txt" list)" \
+       || ! grep -Fxq -- "$slug" <<< "$current_repos"; then
+      warn "skipping manual run of $slug: no longer in the target list"
+      continue
+    fi
+    log "manual run requested from the dashboard: $slug (phases '$phases')"
+    python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$slug" > "$STATE/cycle-queue.json.tmp" \
+      && mv -f "$STATE/cycle-queue.json.tmp" "$STATE/cycle-queue.json"
+    write_state running 0
+    rc=0
+    T4P_USE_TARGET_PHASES=1 "$APP/scripts/scan_target.sh" "$slug" "$phases" >>"$RUNS_DIR/runner.log" 2>&1 || rc=$?
+    log "manual run of $slug finished (exit $rc)"
+  done
+}
+
 # Pick up where the last loop left off across service restarts.
 if [[ -r "$STATE/loop.json" ]]; then
   previous="$(python3 -c '
@@ -124,6 +155,8 @@ while (( stop == 0 )); do
     log "interval: ${interval_minutes}m, phases: '$phases', jobs: $jobs"
     last_interval="$interval_minutes"
   fi
+
+  run_requested
 
   if [[ "$enabled" != true ]]; then
     if [[ "$last_enabled" != false ]]; then

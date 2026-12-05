@@ -277,6 +277,34 @@ with open(os.environ["CATALOG_LOG"], "a") as log:
         self.assertNotIn('submission step', output)
         self.assertIn('phases: \'1 2 3 4\'', output)   # a missing selection falls back to the default
 
+    def test_scheduler_runs_a_target_requested_from_the_dashboard_while_paused(self):
+        app = self.home / 'app'
+        shutil.copytree(SCRIPTS, app / 'scripts')
+        run_log = self.home / 'target.log'
+        (app / 'scripts/scan_target.sh').write_text(
+            '#!/bin/sh\nIFS="|"\nprintf \'%s\\n\' "$T4P_USE_TARGET_PHASES|$*" >> "$RUN_LOG"\n')
+        (app / 'scripts/scan_target.sh').chmod(0o755)
+        (self.root / 'config/repos.txt').write_text('owner/project\n')
+        (self.root / 'config/schedule.json').write_text(json.dumps({'enabled': False}))
+        requests = self.root / 'state/run-now'
+        requests.mkdir(parents=True)
+        (requests / 'owner%2Fproject').write_text('owner/project\n')
+        process = subprocess.Popen(['bash', str(app / 'scripts/scan_loop.sh')], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True,
+                                   env=self.env(T4P_POLL_SECONDS='1', T4P_CATALOG_SECONDS='0', RUN_LOG=str(run_log)))
+        self.addCleanup(process.kill)
+        self.wait_for(lambda: run_log.exists() and run_log.read_text().splitlines())
+        self.assertEqual(run_log.read_text().splitlines(), ['1|owner/project|1 2 3 4'])
+        self.assertFalse((requests / 'owner%2Fproject').exists())
+        self.assertEqual(json.loads((self.root / 'state/cycle-queue.json').read_text()), ['owner/project'])
+        (requests / 'gone%2Fproject').write_text('gone/project\n')
+        self.wait_for(lambda: not (requests / 'gone%2Fproject').exists())
+        process.terminate()
+        output = process.communicate(timeout=20)[0]
+        self.assertEqual(process.returncode, 0, output)
+        self.assertIn('scanner loop stopped', output)
+        self.assertEqual(run_log.read_text().splitlines(), ['1|owner/project|1 2 3 4'])
+
 
 if __name__ == '__main__':
     unittest.main()
