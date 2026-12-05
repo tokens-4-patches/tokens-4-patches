@@ -131,6 +131,32 @@ class ScanRunnerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line.split('\t') for line in self.log.read_text().splitlines()], [['openrouter/vendor/global', 'phase-1']])
 
+    def test_each_phase_runs_with_the_key_of_its_own_provider(self):
+        (self.root / 'config/scan-overrides.json').write_text(json.dumps(
+            {'global_phase_models': {'1': 'zai-coding-plan/glm-5.4', '2': 'openrouter/vendor/router'}}))
+        # Show which keys reach a phase: the scanner hands OpenCode the Z.AI key under its own name.
+        (self.home / 'bin/make').write_text(MAKE.replace('"$*"', '"$*${ZHIPU_API_KEY:+ zhipu}${OPENROUTER_API_KEY:+ openrouter}"'))
+
+        def calls():
+            return [line.split('\t') for line in self.log.read_text().splitlines()]
+
+        # A missing key for the first phase stops the target before any phase is run.
+        result = self.run_script('scan_target.sh', 'acme/web', '1 2', OPENROUTER_API_KEY='router-key', ZAI_API_KEY='')
+        self.assertEqual(result.returncode, 78)
+        self.assertIn('ZAI_API_KEY is not set for model zai-coding-plan/glm-5.4', result.stderr)
+        self.assertEqual(calls(), [['', 'init openrouter']])
+        # A later phase is checked when its turn comes, so the phases before it have already run.
+        self.log.write_text('')
+        result = self.run_script('scan_target.sh', 'acme/web', '1 2', OPENROUTER_API_KEY='', ZAI_API_KEY='zai-key')
+        self.assertEqual(result.returncode, 78)
+        self.assertIn('OPENROUTER_API_KEY is not set for model openrouter/vendor/router', result.stderr)
+        self.assertEqual(calls(), [['zai-coding-plan/glm-5.4', 'phase-1 zhipu']])
+        self.log.write_text('')
+        result = self.run_script('scan_target.sh', 'acme/web', '1 2', OPENROUTER_API_KEY='router-key', ZAI_API_KEY='zai-key')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls(), [['zai-coding-plan/glm-5.4', 'phase-1 zhipu openrouter'],
+                                   ['openrouter/vendor/router', 'phase-2 zhipu openrouter']])
+
     def test_unavailable_prerequisites_stop_before_any_phase(self):
         result = self.run_script('scan_target.sh', 'acme/web', '1', OPENROUTER_API_KEY='')
         self.assertEqual(result.returncode, 78)
@@ -169,6 +195,32 @@ class ScanRunnerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 78)
         self.assertIn('missing', result.stderr)
 
+    def test_scheduler_refreshes_the_model_lists_the_dashboard_shows(self):
+        app = self.home / 'app'
+        shutil.copytree(SCRIPTS, app / 'scripts')
+        catalog_log = self.home / 'catalog.log'
+        # Stand in for the refresher so that no provider is contacted.
+        (app / 'scripts/model_catalog.py').write_text('''#!/usr/bin/env python3
+import os, sys, time
+with open(os.environ["CATALOG_LOG"], "a") as log:
+    log.write(f"{time.time():.3f} {' '.join(sys.argv[1:])}\\n")
+''')
+        (self.root / 'config/repos.txt').write_text('acme/web\n')
+        (self.root / 'config/schedule.json').write_text(json.dumps({'enabled': False}))
+        process = subprocess.Popen(['bash', str(app / 'scripts/scan_loop.sh')], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, env=self.env(T4P_POLL_SECONDS='1', T4P_CATALOG_SECONDS='2', CATALOG_LOG=str(catalog_log)))
+        self.addCleanup(process.kill)
+        self.wait_for(lambda: catalog_log.exists() and len(catalog_log.read_text().splitlines()) >= 2)
+        process.terminate()
+        output = process.communicate(timeout=20)[0]
+        self.assertEqual(process.returncode, 0, output)
+        self.assertIn('scanner loop stopped', output)
+        lines = catalog_log.read_text().splitlines()
+        # Once at startup, then no sooner than the saved interval.
+        self.assertEqual([line.split(' ', 1)[1] for line in lines[:2]], [f'--data-root {self.root}'] * 2)
+        stamps = [float(line.split(' ', 1)[0]) for line in lines[:2]]
+        self.assertGreaterEqual(stamps[1] - stamps[0], 1.5)
+
     def test_scheduler_pauses_runs_cycles_and_retries_what_could_not_start(self):
         app = self.home / 'app'
         shutil.copytree(SCRIPTS, app / 'scripts')
@@ -179,7 +231,8 @@ class ScanRunnerTest(unittest.TestCase):
         (self.root / 'config/repos.txt').write_text('acme/web\n')
         schedule = self.root / 'config/schedule.json'
         loop = ['bash', str(app / 'scripts/scan_loop.sh')]
-        base = {'T4P_POLL_SECONDS': '1', 'T4P_RETRY_SECONDS': '5', 'CYCLE_LOG': str(cycle_log)}
+        # The model lists are refreshed separately (see the test above); keep this one offline.
+        base = {'T4P_POLL_SECONDS': '1', 'T4P_RETRY_SECONDS': '5', 'T4P_CATALOG_SECONDS': '0', 'CYCLE_LOG': str(cycle_log)}
 
         def start(**extra):
             process = subprocess.Popen(loop, env=self.env(**base, **extra), stdout=subprocess.PIPE,

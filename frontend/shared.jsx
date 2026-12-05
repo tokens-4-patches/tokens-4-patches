@@ -1,12 +1,14 @@
 import React from "react";
-import { Alert, BodyShort, Heading, Link } from "@navikt/ds-react";
+import { Alert, BodyShort, Heading, Link, Provider } from "@navikt/ds-react";
+import { en } from "@navikt/ds-react/locales";
 import "@navikt/ds-css";
 import "./theme.css";
 
 export function Shell({ area, children }) {
   const statusLink = typeof location !== "undefined" && location.protocol === "https:" && location.port === "8443"
     ? `https://${location.hostname}/` : null;
-  return <div className="site-shell" data-color-scheme="light">
+  // Aksel defaults to Norwegian text ("Legg til …" in pickers, "Lukk" in dialogs).
+  return <Provider locale={en}><div className="site-shell" data-color-scheme="light">
     <header><div className="header-inner">
        <a className="brand" href="/">tokens/4/patches</a>
        {area === "status" && <span className="edition">Public status</span>}
@@ -17,7 +19,7 @@ export function Shell({ area, children }) {
       </nav>}
     </div></header>
     <main className="main-content">{children}</main>
-  </div>;
+  </div></Provider>;
 }
 
 export function PageIntro({ title, description, action, className = "" }) {

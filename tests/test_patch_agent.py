@@ -38,20 +38,34 @@ class PatchAgentTest(unittest.TestCase):
 
     def test_resume_uses_the_recorded_session_and_isolates_agent_credentials(self):
         self.events.write_text('{"sessionID":"ses_original"}\n{"interrupted":')
-        with (patch.dict("os.environ", {"GITHUB_TOKEN": "do-not-forward", "ADMIN_TOKEN": "do-not-forward"}),
-              patch.object(patch_agent.subprocess, "run") as run):
-            patch_agent.run(self.job, self.workspace, Path("/usr/local/bin/opencode1"), "model-key", "model/id", "repair")
-        args, kwargs = run.call_args
-        self.assertIn("--pure", args[0])
-        self.assertEqual(args[0][-3:], ["--session", "ses_original", "repair"])
-        env = kwargs["env"]
-        self.assertNotIn("GITHUB_TOKEN", env)
-        self.assertNotIn("ADMIN_TOKEN", env)
-        self.assertEqual(env["OPENROUTER_API_KEY"], "model-key")
-        config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
-        self.assertEqual(config["permission"]["*"], "deny")
-        self.assertEqual(config["permission"]["edit"]["*"], "deny")
-        self.assertEqual(config["permission"]["external_directory"], "deny")
+        # Each model runs with its provider's key, under the name OpenCode reads for it.
+        for model, qualified, key_env in (("model/id", "openrouter/model/id", "OPENROUTER_API_KEY"),
+                                          ("openrouter/vendor/x:free", "openrouter/vendor/x:free", "OPENROUTER_API_KEY"),
+                                          ("zai-coding-plan/glm-5.4", "zai-coding-plan/glm-5.4", "ZHIPU_API_KEY")):
+            with (self.subTest(model=model),
+                  patch.dict("os.environ", {"GITHUB_TOKEN": "do-not-forward", "ADMIN_TOKEN": "do-not-forward"}),
+                  patch.object(patch_agent.subprocess, "run") as run):
+                patch_agent.run(self.job, self.workspace, Path("/usr/local/bin/opencode1"), "model-key", model, "repair")
+            args, kwargs = run.call_args
+            self.assertIn("--pure", args[0])
+            self.assertEqual(args[0][args[0].index("--model") + 1], qualified)
+            self.assertEqual(args[0][-3:], ["--session", "ses_original", "repair"])
+            env = kwargs["env"]
+            self.assertNotIn("GITHUB_TOKEN", env)
+            self.assertNotIn("ADMIN_TOKEN", env)
+            self.assertEqual(env[key_env], "model-key")
+            self.assertNotIn("ZHIPU_API_KEY" if key_env == "OPENROUTER_API_KEY" else "OPENROUTER_API_KEY", env)
+            config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+            self.assertEqual(config["permission"]["*"], "deny")
+            self.assertEqual(config["permission"]["edit"]["*"], "deny")
+            self.assertEqual(config["permission"]["external_directory"], "deny")
+
+    def test_an_unknown_model_is_refused_before_the_session_starts(self):
+        with patch.object(patch_agent.subprocess, "run") as run:
+            for model in ("not a model", "just-a-model", "unknown/vendor/model", "https://example.com/x"):
+                with self.subTest(model=model), self.assertRaises(ValueError):
+                    patch_agent.run(self.job, self.workspace, Path("/usr/local/bin/opencode1"), "model-key", model, "repair")
+        run.assert_not_called()
 
     def test_proposal_requires_a_successful_source_read_and_valid_syntax(self):
         source = self.workspace / "source"

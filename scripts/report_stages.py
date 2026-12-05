@@ -62,10 +62,13 @@ def profile(config):
         result[repo] = {'phases': selection(item['phases']) if item.get('phases') is not None else None,
                         'models': models(item.get('phase_models', {})), 'excluded': item.get('exclude_from_auto_submit') is True}
     saved = schedule_config.normalize(schedule)
+    base = model_config.describe(config / 'model.txt')
     return {'phases': selection(schedule.get('phases', DEFAULT_PHASES)), 'submission': options,
             'models': models(overrides.get('global_phase_models', {})), 'targets': result,
             'run': {field: saved[field] for field in RUN},
-            'base': model_config.describe(config / 'openrouter.model')['model']}
+            # The scanner default: the saved model, or the built-in one.
+            'base': base['model'], 'base_saved': base['model'] if base['configured'] else '',
+            'base_default': base['default']}
 
 
 def validate(field, value):

@@ -14,6 +14,7 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from serve_review import make_server
 import github_credential
+import model_catalog
 import model_config
 import review_submission
 from serve_status import public_status
@@ -158,7 +159,7 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(post('/api/report-stages', repo=None, field='interval_minutes', value=1440), 200)
         self.assertEqual(inventory()['stages']['run'], {'enabled': True, 'interval_minutes': 1440})
         self.assertEqual(post('/api/report-stages', repo='owner/project', field='phase_model', value={'phase': '2', 'model': 'vendor/x'}), 200)
-        self.assertEqual(inventory()['stages']['targets']['owner/project']['models'], {'2': 'vendor/x'})
+        self.assertEqual(inventory()['stages']['targets']['owner/project']['models'], {'2': 'openrouter/vendor/x'})
         config = root / 'config/repos.txt'
         self.assertEqual(post('/api/targets', repo='https://github.com/acme/new.git', action='add'), 200)
         self.assertEqual(post('/api/targets', repo='Acme/New', action='add'), 200)
@@ -166,13 +167,81 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertNotIn('acme/new', public_status(root/'runs', self.db, config)['pool'])
         self.assertEqual(post('/api/patch-model', repo=None, model='vendor/default'), 200)
         self.assertEqual(post('/api/patch-model', repo='acme/new', model='vendor/custom'), 200)
-        self.assertEqual(model_config.patch_model('Acme/New', None), 'vendor/custom')
-        self.assertEqual(model_config.patch_model('acme/new', 'vendor/cli'), 'vendor/cli')
+        self.assertEqual(model_config.patch_model('Acme/New', None), 'openrouter/vendor/custom')
+        self.assertEqual(model_config.patch_model('acme/new', 'vendor/cli'), 'openrouter/vendor/cli')
+        # A model on another provider keeps its provider, and only a valid model is saved.
+        self.assertEqual(post('/api/patch-model', repo='acme/new', model='zai-coding-plan/glm-5.4'), 200)
+        self.assertEqual(model_config.patch_model('acme/new', None), 'zai-coding-plan/glm-5.4')
+        self.assertEqual(post('/api/patch-model', repo='acme/new', model='bad model'), 400)
+        self.assertEqual(model_config.patch_model('acme/new', None), 'zai-coding-plan/glm-5.4')
         self.assertEqual(post('/api/patch-model', repo='acme/new', model=''), 200)
-        self.assertEqual(model_config.patch_model('acme/new', None), 'vendor/default')
+        self.assertEqual(model_config.patch_model('acme/new', None), 'openrouter/vendor/default')
         self.assertEqual(post('/api/targets', repo='acme/new', action='remove'), 200)
         self.assertNotIn('acme/new', config.read_text())
         self.assertEqual(next(p['visibility'] for p in inventory()['projects'] if p['repo']=='acme/new'), 'Unlisted')
+
+    def start_admin(self, root, token='test-key', **options):
+        """Serve the private dashboard for ``root``; later requests go to it."""
+        admin = make_server(self.db, port=0, data_root=root, token=token, **options)
+        thread = threading.Thread(target=admin.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(admin.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(admin.shutdown)
+        self.server = admin
+        return {'X-Admin-Token': token, 'Content-Type': 'application/json'}
+
+    def test_default_scan_model_and_model_lists_are_saved_and_read_without_network(self):
+        root = self.db.parent
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('owner/project\n')
+        headers = self.start_admin(root)
+
+        def post(path, **body):
+            return self.request('POST', path, headers, json.dumps(body))[0]
+
+        def stages():
+            return json.loads(self.request(route='/api/inventory', headers=headers)[2])['stages']
+
+        # The default scan model is saved for the scanner, not for the patch worker.
+        self.assertEqual(post('/api/scan-model', model='openrouter/vendor/scan'), 200)
+        self.assertEqual((root / 'config/model.txt').read_text(), 'openrouter/vendor/scan\n')
+        self.assertEqual((stages()['base'], stages()['base_saved']), ('openrouter/vendor/scan',) * 2)
+        self.assertEqual(post('/api/scan-model', model='zai-coding-plan/glm-5.4'), 200)
+        self.assertEqual(stages()['base'], 'zai-coding-plan/glm-5.4')
+        for body in ({'model': 'bad model'}, {'model': 'just-a-model'}, {'model': 4}, {'model': None}, {}):
+            with self.subTest(body=body):
+                self.assertEqual(post('/api/scan-model', **body), 400)
+                self.assertEqual(stages()['base'], 'zai-coding-plan/glm-5.4')
+        self.assertEqual(post('/api/scan-model', model=''), 200)
+        self.assertFalse((root / 'config/model.txt').exists())
+        self.assertEqual((stages()['base'], stages()['base_saved']), (stages()['base_default'], ''))
+        # This service holds no provider key, so it only reads the list the scanner saved.
+        self.assertEqual(self.request(route='/api/models')[0], 401)
+        self.assertEqual(json.loads(self.request(route='/api/models', headers=headers)[2]), {'providers': {}})
+        lists = {'openrouter': [{'id': 'vendor/x', 'name': 'Vendor X'}], 'zai-coding-plan': [{'id': 'glm-5.4'}]}
+        cache = model_catalog.default_path(root)
+        model_catalog.Catalog(cache, {provider: (lambda saved=saved: saved) for provider, saved in lists.items()},
+                              {'zai-coding-plan': lambda: True}).refresh_due()
+        served = json.loads(self.request(route='/api/models', headers=headers)[2])['providers']
+        self.assertEqual(sorted(served), ['openrouter', 'zai-coding-plan'])
+        self.assertEqual({key: value for key, value in served['openrouter'].items() if key != 'fetched_at'},
+                         {'label': 'OpenRouter', 'models': [{'id': 'vendor/x', 'name': 'Vendor X'}], 'refreshing': False,
+                          'error': None, 'waiting_for_key': False, 'key_configured': None})
+        self.assertTrue(served['openrouter']['fetched_at'])
+        self.assertEqual((served['zai-coding-plan']['key_configured'], served['zai-coding-plan']['models']),
+                         (True, [{'id': 'glm-5.4'}]))
+        cache.write_text('broken')
+        self.assertEqual(json.loads(self.request(route='/api/models', headers=headers)[2]), {'providers': {}})
+        # A caller may hand over the lists another way.
+        injected = {'providers': {'openrouter': {'label': 'OpenRouter', 'models': [{'id': 'injected', 'name': 'injected'}]}}}
+
+        class Lists:
+            def snapshot(self):
+                return injected
+
+        headers = self.start_admin(root, catalog=Lists())
+        self.assertEqual(json.loads(self.request(route='/api/models', headers=headers)[2]), injected)
 
     def test_reviewed_submission_reserves_once_and_reconciles_ambiguous_response(self):
         root = self.db.parent

@@ -17,6 +17,7 @@ from urllib.parse import quote, urlencode
 
 import model_config
 import patch_agent
+import providers
 
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")
 GHSA = re.compile(r"GHSA-[23456789cfghjmpqrvwx]{4}(?:-[23456789cfghjmpqrvwx]{4}){2}")
@@ -96,6 +97,14 @@ def create_commit(objects, parent, edits):
     return object_id(commit)
 
 
+def model_provider(model):
+    """The provider a saved or explicit patch model runs on."""
+    try:
+        return providers.PROVIDERS[model_config.parse(model)[0]]
+    except (ValueError, KeyError):
+        return providers.PROVIDERS[model_config.DEFAULT_PROVIDER]
+
+
 def run(directory, job, save, token, key, model, repo, ghsa, publish):
     data, fork = advisory(token, repo, ghsa)
     name = fork["name"]
@@ -123,7 +132,7 @@ def run(directory, job, save, token, key, model, repo, ghsa, publish):
     objects = directory / f"git-{fork['id']}-{parent}"
     if not publish or not job.get("commit"):
         if not key:
-            raise patch_agent.NeedsReview("Set OPENROUTER_API_KEY to generate the patch proposal.")
+            raise patch_agent.NeedsReview(f"Set {model_provider(model).secret_env} to generate the patch proposal.")
         description = data.get("description") or ""
         sections = re.split(r"^## ([^\n]+)\n", description, flags=re.M)
         notes = {heading: text.strip()[:4000] for heading, text in zip(sections[1::2], sections[2::2]) if heading in SECTIONS}
@@ -200,7 +209,7 @@ def main():
 
         try:
             save("preparing", "Checking the advisory")
-            result = run(directory, job, save, token, os.environ.get("OPENROUTER_API_KEY", "").strip(),
+            result = run(directory, job, save, token, providers.key(model_provider(model)),
                          model, args.repo, args.ghsa, args.publish)
         except patch_agent.NeedsReview as exc:
             result = {"status": "needs_review", "step": str(exc)}

@@ -1,11 +1,14 @@
+import io
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import patch_agent
+import providers
 import remediate
 
 
@@ -92,3 +95,42 @@ class RemediationTest(unittest.TestCase):
         self.assertEqual(result["url"], f"https://github.com/{self.fork}/pull/5")
         git.assert_called_once()
         propose.assert_called_once()
+
+    def test_a_missing_key_names_the_provider_of_the_model(self):
+        advisory = {"ghsa_id": self.ghsa, "state": "draft", "submission": {"accepted": True},
+                    "private_fork": {"id": 42, "full_name": self.fork, "private": True}}
+        metadata = {"id": 42, "private": True, "default_branch": "main"}
+
+        def fake_github(token, repo, endpoint, payload=None):
+            return advisory if repo == self.repo else metadata if endpoint == "" else []
+
+        for model, name in (("vendor/x", "OPENROUTER_API_KEY"), ("zai-coding-plan/glm-5.4", "ZAI_API_KEY")):
+            with (self.subTest(model=model),
+                  patch.object(remediate, "github", side_effect=fake_github),
+                  patch.object(remediate, "branch_sha", side_effect=lambda token, repo, branch, **options: "a" * 40 if branch == "main" else None),
+                  patch.object(patch_agent, "propose") as propose):
+                with self.assertRaisesRegex(patch_agent.NeedsReview, f"Set {name} to generate the patch proposal."):
+                    remediate.run(Path("."), {}, lambda *args: None, "token", "", model, self.repo, self.ghsa, True)
+            propose.assert_not_called()
+        # A model that cannot be read falls back to the provider of the built-in model.
+        self.assertIs(remediate.model_provider("not a model"), providers.PROVIDERS["openrouter"])
+        self.assertIs(remediate.model_provider("openrouter/auto"), providers.PROVIDERS["openrouter"])
+        self.assertIs(remediate.model_provider("zai-coding-plan/glm-5.4"), providers.PROVIDERS["zai-coding-plan"])
+
+    def test_the_worker_passes_the_key_of_the_models_provider(self):
+        built_in = "openrouter/deepseek/deepseek-v4.1-flash-1017"
+        cases = (([], {"OPENROUTER_API_KEY": "router-secret"}, built_in, "router-secret"),
+                 (["--model", "zai-coding-plan/glm-5.4"], {"ZAI_API_KEY": "zai-secret", "OPENROUTER_API_KEY": "router-secret"},
+                  "zai-coding-plan/glm-5.4", "zai-secret"),
+                 # OpenCode's own name for the Z.AI key is accepted too.
+                 (["--model", "zai-coding-plan/glm-5.4"], {"ZHIPU_API_KEY": "zhipu-secret"}, "zai-coding-plan/glm-5.4", "zhipu-secret"))
+        for option, keys, model, key in cases:
+            with self.subTest(option=option, keys=keys), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict("os.environ", {"XDG_CONFIG_HOME": tmp, "OPENROUTER_MODEL": "", "ZAI_API_KEY": "", "ZHIPU_API_KEY": "",
+                                              "OPENROUTER_API_KEY": "", **keys}), \
+                    patch.object(remediate.github_credential, "worker_token", return_value="token"), \
+                    patch.object(remediate, "run", return_value={"status": "proposal_ready", "files": []}) as run, \
+                    patch("sys.argv", ["remediate.py", self.repo, self.ghsa, "--state", tmp, *option]), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(remediate.main(), 0)
+            self.assertEqual(run.call_args.args[3:6], ("token", key, model))

@@ -9,6 +9,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/scan_lib.sh"
 require_tools python3 flock
 POLL_SECONDS="${T4P_POLL_SECONDS:-10}"
 RETRY_SECONDS="${T4P_RETRY_SECONDS:-600}"
+# How often to refresh the provider model lists the private dashboard shows.
+CATALOG_SECONDS="${T4P_CATALOG_SECONDS:-600}"
 
 STATE="$ROOT/state"
 SCHEDULE="$ROOT/config/schedule.json"
@@ -49,6 +51,13 @@ write_state() {
   mv -f "$STATE/loop.json.tmp" "$STATE/loop.json"
 }
 
+refresh_models() {
+  # This service holds the provider keys, so it keeps the model lists current.
+  # The module refreshes only what is due (about once a day per provider).
+  python3 "$APP/scripts/model_catalog.py" --data-root "$ROOT" \
+    || warn "could not refresh the model lists (continuing)"
+}
+
 submit_step() {
   local args=(--data-root "$ROOT" --mode "$advisory_mode" --limit "$max_advisories_per_cycle") mode=live
   if [[ "$advisory_dry_run" == true ]]; then args+=(--dry-run); mode=preview; fi
@@ -69,7 +78,7 @@ run_cycle() {
   ( cd "$ROOT" && JOBS="$jobs" T4P_CYCLE_QUEUE_FILE="$STATE/cycle-queue.json" "$APP/scripts/scan_cycle.sh" "$phases" ) || rc=$?
   last_exit=$rc
   if (( rc == UNAVAILABLE )); then
-    warn "the cycle could not start: a required tool, Docker or the API key is unavailable"
+    warn "the cycle could not start: a required tool, Docker or a provider API key is unavailable"
   elif (( rc != 0 )); then
     warn "scanner cycle exited $rc (continuing)"
   fi
@@ -100,7 +109,12 @@ fi
 
 log "scanner loop started (pid $$); schedule=$SCHEDULE"
 
+last_models=0
 while (( stop == 0 )); do
+  if (( CATALOG_SECONDS > 0 && $(date +%s) - last_models >= CATALOG_SECONDS )); then
+    refresh_models
+    last_models="$(date +%s)"
+  fi
   if ! load_cfg; then
     sleep "$POLL_SECONDS" || true
     continue

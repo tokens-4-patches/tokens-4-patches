@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { BodyShort, Button, Checkbox, Heading, Select, TextField } from '@navikt/ds-react';
+import { BodyShort, Button, Checkbox, Heading, Select } from '@navikt/ds-react';
+import { ModelPicker } from './models';
 
 const names = ['Recon & sandbox', 'Find potential vulnerabilities', 'Challenge the findings', 'Validate findings', 'Develop exploits', 'Write a local report', 'Submit findings to GitHub'];
 const intervals = [[60, 'Every hour'], [360, 'Every 6 hours'], [720, 'Every 12 hours'], [1440, 'Daily'], [10080, 'Weekly']];
@@ -7,8 +8,8 @@ const intervals = [[60, 'Every hour'], [360, 'Every 6 hours'], [720, 'Every 12 h
 function PhaseModel({ phase, saved, inherited, busy, save }) {
   const [value, setValue] = useState(saved);
   return <form className="form-row" onSubmit={e => {e.preventDefault(); save('phase_model', {phase, model: value.trim()});}}>
-    <TextField className="grow" size="small" label={`${names[Number(phase) - 1]} model`} list="model-options" value={value} placeholder={inherited}
-      description={`Leave blank to inherit ${inherited}.`} onChange={e => setValue(e.target.value)}/>
+    <ModelPicker className="grow" size="small" label={`${names[Number(phase) - 1]} model`} value={value}
+      description={`Leave blank to inherit ${inherited}.`} onChange={setValue}/>
     <Button size="small" type="submit" disabled={busy || value.trim() === saved}>Save model</Button></form>;
 }
 

@@ -4,6 +4,7 @@ import { BodyShort, Button, Heading, Link, Pagination, Select, TextField } from 
 import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
 import { StageCards } from './stages';
+import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ModelProviderStatus } from './models';
 
 const findingsPage = location.pathname !== '/';
 const title = findingsPage ? 'Findings' : 'Admin dashboard';
@@ -53,30 +54,18 @@ function FindingDetail({ item, change, busy, request }) {
   </div>;
 }
 
-function ModelCatalog({ request }) {
-  const [models, setModels] = useState([]), [loading, setLoading] = useState(false), [status, setStatus] = useState('');
-  async function load() {
-    setLoading(true);
-    try {
-      const ids = await request('/api/models');
-      setModels(ids); setStatus(`${ids.length} model suggestions loaded.`);
-    } catch (error) {setStatus(error.message);}
-    finally {setLoading(false);}
-  }
-  return <div className="model-catalog-status"><datalist id="model-options">{models.map(id => <option key={id} value={id}/>)}</datalist>
-    <Button size="small" variant="tertiary" loading={loading} onClick={load}>{models.length ? 'Refresh model suggestions' : 'Load OpenRouter model suggestions'}</Button>
-    <BodyShort size="small" role="status">{status}</BodyShort></div>;
-}
-
-function ModelForm({ repo = null, saved, busy, change, inherited }) {
+// Pick a provider, then one of its models (searched as you type) or type a model ID.
+function ModelForm({ repo = null, saved, busy, change, inherited, endpoint = '/api/patch-model', label, description }) {
   const [value, setValue] = useState(saved || '');
   useEffect(() => {setValue(saved || '');}, [repo, saved]);
+  label = label || (repo ? 'Project patch model' : 'Default patch model');
   async function save(event) {
     event.preventDefault();
-    await change('/api/patch-model', {repo, model: value.trim()}, 'Patch model saved.');
+    await change(endpoint, {repo, model: value.trim()}, `${label} saved.`);
   }
-  return <form className="form-row" onSubmit={save}><TextField className="grow" label={repo ? 'Project patch model' : 'Default patch model'} value={value} placeholder="author/model" list="model-options"
-    description={repo ? `Leave blank to inherit ${inherited || 'the worker default'}.` : 'Leave blank to use the worker environment or its built-in default.'} onChange={e => setValue(e.target.value)}/>
+  return <form className="form-row" onSubmit={save}>
+    <ModelPicker className="grow" label={label} value={value} onChange={setValue}
+      description={description || (repo ? `Leave blank to inherit ${inherited || 'the worker default'}.` : 'Leave blank to use the worker environment or its built-in default.')}/>
     <Button type="submit" disabled={busy || value.trim() === (saved || '')}>Save model</Button></form>;
 }
 
@@ -169,8 +158,8 @@ function Desk() {
     sessionStorage.removeItem(storageKey);
     setData(null); setMessage(null); setPassword('');
   }
-  async function request(path, body) {
-    const response = await fetch(path, {cache: 'no-store', method: body ? 'POST' : 'GET', headers: {'X-Admin-Token': sessionStorage.getItem(storageKey) || '', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
+  async function request(path, body, signal) {
+    const response = await fetch(path, {cache: 'no-store', method: body ? 'POST' : 'GET', signal, headers: {'X-Admin-Token': sessionStorage.getItem(storageKey) || '', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
     if (response.status === 401) {lock(); throw Error('Token rejected. Enter the admin token for this installation.');}
     if (!response.ok) throw Error(await response.text() || 'Request failed. Try refreshing.');
     return response.json();
@@ -195,8 +184,14 @@ function Desk() {
       action={data && <div className="table-actions"><Button variant="secondary" loading={busy} onClick={() => refresh()}>Refresh</Button><Button variant="tertiary" disabled={busy} onClick={lock}>Lock</Button></div>}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <><Records data={data} change={refresh} request={request} busy={busy}/>{!findingsPage && <><Panel title="Scanner stages"><ModelCatalog request={request}/><StageCards profile={data.stages} busy={busy} change={refresh}/></Panel><Panel title="Patch settings"><ModelForm saved={data.default_model} busy={busy} change={refresh}/></Panel>
-        <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/></>}</>}
+      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy}/>{!findingsPage && <>
+        <Panel title="Model providers" description="Provider keys stay in ~/.config/tokens-4-patches/.env, which only the scanner and the patch worker read. This dashboard never receives them."><ModelProviderStatus/></Panel>
+        <Panel title="Scanner stages"><ModelCatalogStatus/><StageCards profile={data.stages} busy={busy} change={refresh}/>
+          {data.stages && <div className="default-scan-model"><Heading level="3" size="small">Default scan model</Heading>
+            <ModelForm saved={data.stages.base_saved} busy={busy} change={refresh} endpoint="/api/scan-model" label="Default scan model"
+              description={`Used by every phase that does not save a model of its own. Leave blank to use the built-in default: ${data.stages.base_default}.`}/></div>}</Panel>
+        <Panel title="Patch settings"><ModelCatalogStatus/><ModelForm saved={data.default_model} busy={busy} change={refresh}/></Panel>
+        <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/></>}</ModelCatalogProvider>}
   </Shell>;
 }
 createRoot(document.getElementById('root')).render(<Desk/>);

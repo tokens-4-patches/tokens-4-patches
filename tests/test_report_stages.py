@@ -22,10 +22,12 @@ class ReportStagesTest(unittest.TestCase):
         set_setting(self.config, None, 'report_enabled', True)
         set_setting(self.config, None, 'submit_advisories', True)
         set_setting(self.config, None, 'report_model', 'vendor/report')
+        set_setting(self.config, None, 'phase_model', {'phase': '3', 'model': 'zai-coding-plan/glm-5.4'})
         view = profile(self.config)
         self.assertEqual(view['phases'], ['3', '1', '6'])
-        self.assertEqual(view['models'], {'6':'vendor/report'})
-        self.assertEqual(view['base'], 'vendor/base')
+        self.assertEqual(view['models'], {'3': 'zai-coding-plan/glm-5.4', '6': 'openrouter/vendor/report'})
+        self.assertEqual((view['base'], view['base_saved']), ('openrouter/vendor/base', 'openrouter/vendor/base'))   # the older file
+        self.assertEqual(view['base_default'], 'openrouter/deepseek/deepseek-v4.1-flash-1017')
         self.assertTrue(view['submission']['advisory_dry_run'])
         self.assertEqual(json.loads(self.schedule.read_text())['jobs'], 2)
         self.assertFalse(json.loads(self.schedule.read_text())['enabled'])
@@ -45,9 +47,9 @@ class ReportStagesTest(unittest.TestCase):
         target = profile(self.config)['targets'][repo]
         self.assertIsNone(target['phases'])
         self.assertFalse(target['excluded'])
-        self.assertEqual(target['models'], {'3':'vendor/reviewer','6':'vendor/report'})
+        self.assertEqual(target['models'], {'3':'openrouter/vendor/reviewer','6':'openrouter/vendor/report'})
         set_setting(self.config, repo, 'report_model', '')
-        self.assertEqual(profile(self.config)['targets'][repo]['models'], {'3':'vendor/reviewer'})
+        self.assertEqual(profile(self.config)['targets'][repo]['models'], {'3':'openrouter/vendor/reviewer'})
         for target_repo in ('removed/repo', '../invalid'):
             with self.assertRaises(ValueError):
                 set_setting(self.config, target_repo, 'report_model', 'vendor/report')
@@ -65,7 +67,7 @@ class ReportStagesTest(unittest.TestCase):
                              ('phase_model', {'phase': '2', 'model': 'openrouter/vendor/auditor'})):
             set_setting(self.config, None, field, value)
         view = profile(self.config)
-        self.assertEqual((view['phases'], view['models']), (['3', '4'], {'2': 'vendor/auditor'}))
+        self.assertEqual((view['phases'], view['models']), (['3', '4'], {'2': 'openrouter/vendor/auditor'}))
         set_setting(self.config, repo, 'phase_enabled', {'phase': '5', 'enabled': True})
         set_setting(self.config, repo, 'phase_model', {'phase': '3', 'model': ''})
         target = profile(self.config)['targets'][repo]
@@ -74,13 +76,30 @@ class ReportStagesTest(unittest.TestCase):
         set_setting(self.config, None, 'phase_enabled', {'phase': '3', 'enabled': False})
         view = profile(self.config)
         self.assertEqual((view['phases'], view['targets'][repo]['phases']), (['4'], ['3', '4', '5']))
-        self.assertEqual(json.loads((self.config / 'scan-overrides.json').read_text())['global_phase_models'], {'2': 'vendor/auditor'})
+        self.assertEqual(json.loads((self.config / 'scan-overrides.json').read_text())['global_phase_models'], {'2': 'openrouter/vendor/auditor'})
+
+    def test_default_scan_model_reports_the_saved_model_and_the_built_in_default(self):
+        built_in = 'openrouter/deepseek/deepseek-v4.1-flash-1017'
+        (self.config / 'openrouter.model').unlink()
+        view = profile(self.config)
+        self.assertEqual((view['base'], view['base_saved'], view['base_default']), (built_in, '', built_in))
+        # The older file is read until the default scan model is first saved.
+        (self.config / 'openrouter.model').write_text('vendor/older\n')
+        self.assertEqual((profile(self.config)['base'], profile(self.config)['base_saved']),
+                         ('openrouter/vendor/older', 'openrouter/vendor/older'))
+        model_file = self.config / 'model.txt'
+        model_file.write_text('zai-coding-plan/glm-5.4\n')
+        self.assertEqual((profile(self.config)['base'], profile(self.config)['base_saved']),
+                         ('zai-coding-plan/glm-5.4', 'zai-coding-plan/glm-5.4'))
+        model_file.write_text('\n')   # an empty file means the built-in default
+        self.assertEqual((profile(self.config)['base'], profile(self.config)['base_saved']), (built_in, ''))
 
     def test_rejected_changes_leave_the_saved_files_untouched(self):
         set_setting(self.config, None, 'phase_enabled', {'phase': '3', 'enabled': False})
         before = self.schedule.read_text()
         invalid = (('phase_enabled', {'phase': '1', 'enabled': False}), ('phase_enabled', {'phase': '1', 'enabled': 'true'}),
                    ('phase_enabled', {'phase': '1', 'selected': True}), ('phase_model', {'phase': '1', 'model': 'bad model'}),
+                   ('phase_model', {'phase': '1', 'model': 'just-a-model'}), ('phase_model', {'phase': '1', 'model': 'unknown/vendor/model'}),
                    ('phase_model', {'phase': '7', 'model': 'vendor/x'}), ('phase_model', {'phase': '1', 'model': 4}),
                    ('enabled', 'yes'), ('interval_minutes', 4), ('interval_minutes', True), ('jobs', 4), ('inherit_reporting', True))
         for field, value in invalid:

@@ -1,24 +1,30 @@
 #!/usr/bin/env python3
-"""Read/write the OpenRouter model slug (config/openrouter.model).
+"""Read/write saved models.
 
-The file stores a bare OpenRouter model id such as
-``deepseek/deepseek-v4.1-flash-1017``.  CodeCome expects a provider-qualified
-model string, so scripts/lib.sh prefixes ``openrouter/`` when it loads this.
+A saved model is ``provider/model id``, which is exactly the string OpenCode
+expects: ``openrouter/deepseek/deepseek-v4.1-flash-1017`` or
+``zai-coding-plan/glm-5.4``.  A missing or empty file means the default.
+
+The scanner's default model lives in ``config/model.txt`` next to
+``repos.txt``.  Older versions stored a bare OpenRouter slug in
+``config/openrouter.model``; that file is read while ``model.txt`` is absent
+and removed on the first save, so the two can never disagree.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import re
 import tempfile
-import urllib.request
-from urllib.parse import quote
 from pathlib import Path
+from urllib.parse import quote
 
-FILENAME = "openrouter.model"
-DEFAULT = "deepseek/deepseek-v4.1-flash-1017"
-SLUG_RE = re.compile(r"^[A-Za-z0-9._~:/+@-]+$")
+import providers
+
+FILENAME = "model.txt"
+LEGACY_FILENAME = "openrouter.model"
+DEFAULT_PROVIDER = "openrouter"
+DEFAULT_MODEL = f"{DEFAULT_PROVIDER}/deepseek/deepseek-v4.1-flash-1017"
 
 
 def default_path(config_path: Path) -> Path:
@@ -34,53 +40,54 @@ def patch_model_path(repo: str | None = None) -> Path:
 
 def patch_model(repo: str, explicit: str | None) -> str:
     return normalize(explicit or load(patch_model_path(repo)) or load(patch_model_path())
-                     or os.environ.get('OPENROUTER_MODEL') or DEFAULT)
-
-
-def catalog() -> list[str]:
-    """The public OpenRouter catalog requires no API key."""
-    with urllib.request.urlopen('https://openrouter.ai/api/v1/models', timeout=8) as response:
-        data = response.read(8 * 1024 * 1024 + 1)
-    if len(data) > 8 * 1024 * 1024:
-        raise ValueError('Catalog too large')
-    entries = json.loads(data)['data']
-    if not isinstance(entries, list):
-        raise ValueError('Invalid catalog')
-    ids = set()
-    for entry in entries:
-        slug = entry.get('id') if isinstance(entry, dict) else None
-        if isinstance(slug, str) and '/' in slug and len(slug) <= 200 and SLUG_RE.fullmatch(slug):
-            ids.add(slug)
-    return sorted(ids)
+                     or os.environ.get('OPENROUTER_MODEL') or DEFAULT_MODEL)
 
 
 def normalize(value: str) -> str:
+    """Return ``provider/model``, upgrading bare OpenRouter slugs."""
     value = (value or "").strip()
     if not value:
         return ""
-    # Accept a pasted full CodeCome model (openrouter/author/model) but store
-    # the bare OpenRouter slug.  openrouter/auto (one slash) is a real slug.
-    if value.startswith("openrouter/") and value.count("/") >= 2:
-        value = value.split("/", 1)[1]
-    if any(ch.isspace() for ch in value):
-        raise ValueError("model must not contain whitespace")
-    if "://" in value or "//" in value:
-        raise ValueError("expected an OpenRouter slug like author/model")
-    if "/" not in value:
-        raise ValueError("expected an OpenRouter slug like author/model")
-    if len(value) > 200:
-        raise ValueError("model slug is too long")
-    if not SLUG_RE.match(value):
-        raise ValueError("model slug contains unexpected characters")
-    return value
+    provider_id, model_id = providers.split(value)
+    if providers.valid_model(provider_id, model_id):
+        return f"{provider_id}/{model_id}"
+    # Anything else is a bare OpenRouter slug, as older versions stored it
+    # (``openrouter/auto`` is one such slug, not a provider prefix).
+    if providers.valid_model(DEFAULT_PROVIDER, value):
+        return f"{DEFAULT_PROVIDER}/{value}"
+    raise ValueError("expected provider/model, for example openrouter/author/model or zai-coding-plan/glm-5.4")
 
 
-def load(path: Path) -> str:
+def parse(value: str) -> tuple[str, str]:
+    """Split a normalized model into ``(provider id, model id)``."""
+    return providers.split(normalize(value))
+
+
+def _first_line(path: Path) -> str | None:
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError:
-        return ""
+        return None
     for line in text.splitlines():
+        if line.strip():
+            return line
+    return ""
+
+
+def _remove(path: Path) -> bool:
+    try:
+        Path(path).unlink()
+    except OSError:
+        return False
+    return True
+
+
+def load(path: Path) -> str:
+    """The saved model, or '' when the default applies."""
+    for candidate in (path, Path(path).with_name(LEGACY_FILENAME)):
+        line = _first_line(candidate)
+        if line is None:
+            continue
         try:
             return normalize(line)
         except ValueError:
@@ -89,25 +96,25 @@ def load(path: Path) -> str:
 
 
 def effective(value: str) -> str:
-    return f"openrouter/{value or DEFAULT}"
+    """The model OpenCode should run: the value, or the default."""
+    return normalize(value) if (value or "").strip() else DEFAULT_MODEL
 
 
 def describe(path: Path) -> dict:
     value = load(path)
+    model = value or DEFAULT_MODEL
     return {
-        "model": value or DEFAULT,
+        "model": model,
         "configured": bool(value),
-        "default": DEFAULT,
-        "effective": effective(value),
+        "default": DEFAULT_MODEL,
+        "provider": providers.provider_of(model),
     }
 
 
 def clear(path: Path) -> bool:
-    try:
-        Path(path).unlink()
-    except FileNotFoundError:
-        return False
-    return True
+    removed = _remove(path)
+    _remove(Path(path).with_name(LEGACY_FILENAME))
+    return removed
 
 
 def save(path: Path, value: str) -> dict:
@@ -127,28 +134,26 @@ def save(path: Path, value: str) -> dict:
         os.chmod(tmp, 0o644)
         os.replace(tmp, path)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        _remove(Path(tmp))
         raise
+    _remove(path.with_name(LEGACY_FILENAME))
     return describe(path)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default="config/openrouter.model")
+    parser.add_argument("--config", default=f"config/{FILENAME}")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("show", help="effective model")
     sub.add_parser("json", help="normalized status")
-    setter = sub.add_parser("set", help="set the bare OpenRouter slug")
+    setter = sub.add_parser("set", help="set provider/model")
     setter.add_argument("model")
     sub.add_parser("reset", help="use the default")
     args = parser.parse_args()
 
     path = Path(args.config)
     if args.cmd == "show":
-        print(describe(path)["effective"])
+        print(describe(path)["model"])
     elif args.cmd == "json":
         print(json.dumps(describe(path), sort_keys=True))
     elif args.cmd == "set":

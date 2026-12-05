@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
 import github_credential
+import model_catalog
 import model_config
 
 from review_records import inventory, set_decision
@@ -100,7 +101,7 @@ def admin_token():
     return token
 
 
-def make_server(db_path=None, port=8766, review_host=None, data_root=None, token=None, jobs=None):
+def make_server(db_path=None, port=8766, review_host=None, data_root=None, token=None, jobs=None, catalog=None):
     template = Template((ASSETS / 'index.html').read_text(encoding='utf-8'))
     stylesheet = (ASSETS / 'review.css').read_bytes()
     admin_page = Template((ASSETS / 'admin.html').read_text())
@@ -143,7 +144,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
             if data_root is None:
                 return self.respond(501, b'This summary is read-only.', 'text/plain')
             submissions = {'/api/submission/preview', '/api/submission/send', '/api/submission/reconcile'}
-            if self.path not in submissions and self.path not in ('/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model', '/api/report-stages'):
+            if self.path not in submissions and self.path not in ('/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model', '/api/scan-model', '/api/report-stages'):
                 return self.respond(404, b'Page not found.', 'text/plain')
             if not self.authorized():
                 return
@@ -172,6 +173,10 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     if not isinstance(body['model'], str):
                         raise ValueError
                     model_config.save(model_config.patch_model_path(repo), body['model'])
+                elif self.path == '/api/scan-model':
+                    if not isinstance(body['model'], str):
+                        raise ValueError
+                    model_config.save(data_root / 'config/model.txt', body['model'])
                 elif self.path == '/api/visibility':
                     set_public(config, body['repo'], body['public'])
                 else:
@@ -181,8 +186,8 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     return self.respond(400, b'Enter a GitHub token of 16 to 512 characters without spaces.', 'text/plain')
                 if self.path == '/api/targets':
                     return self.respond(400, b'Enter owner/name or a GitHub repository URL.', 'text/plain')
-                if self.path == '/api/patch-model':
-                    return self.respond(400, b'Use an OpenRouter model ID (author/model) for a listed project, or clear the field to inherit.', 'text/plain')
+                if self.path in ('/api/patch-model', '/api/scan-model'):
+                    return self.respond(400, b'Use provider/model, for example openrouter/author/model or zai-coding-plan/glm-5.4, or clear the field to inherit.', 'text/plain')
                 return self.respond(409, b'Change rejected. Refresh the list and check the current state.', 'text/plain')
             except (OSError, sqlite3.Error):
                 return self.respond(503, b'The decision could not be saved.', 'text/plain')
@@ -216,10 +221,9 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
             elif path == '/api/models' and data_root is not None:
                 if not self.authorized():
                     return
-                try:
-                    models = model_config.catalog()
-                except (OSError, KeyError, TypeError, ValueError):
-                    return self.respond(502, b'Catalog unavailable. You can still enter a model ID.', 'text/plain')
+                # Only the scanner service holds provider keys, so it keeps this
+                # cache current; the review service just reads it.
+                models = catalog.snapshot() if catalog is not None else model_catalog.read_snapshot(data_root)
                 self.respond(200, json.dumps(models).encode(), 'application/json')
             elif path in ('/', '/findings', '/findings.html') and data_root is not None:
                 heading = 'Admin dashboard' if path == '/' else 'Findings'

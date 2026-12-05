@@ -1,20 +1,28 @@
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from model_config import (  # noqa: E402
-    DEFAULT,
+    DEFAULT_MODEL,
     clear,
     default_path,
     describe,
     effective,
     load,
     normalize,
+    parse,
+    patch_model,
+    patch_model_path,
     save,
 )
+
+DEFAULT = "openrouter/deepseek/deepseek-v4.1-flash-1017"
 
 
 class ModelConfigTest(unittest.TestCase):
@@ -23,22 +31,30 @@ class ModelConfigTest(unittest.TestCase):
         self.config = Path(self.tmp.name) / "config" / "repos.txt"
         self.config.parent.mkdir(parents=True)
         self.path = default_path(self.config)
+        self.legacy = self.config.with_name("openrouter.model")
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
     def test_default_path_and_effective(self) -> None:
-        self.assertEqual(self.path, self.config.with_name("openrouter.model"))
-        self.assertEqual(effective(""), f"openrouter/{DEFAULT}")
+        self.assertEqual(self.path, self.config.with_name("model.txt"))
+        self.assertEqual(DEFAULT_MODEL, DEFAULT)
+        self.assertEqual(effective(""), DEFAULT)
         self.assertEqual(effective("acme/model"), "openrouter/acme/model")
+        self.assertEqual(effective("zai-coding-plan/glm-5.4"), "zai-coding-plan/glm-5.4")
 
-    def test_normalize_bare_and_full(self) -> None:
-        self.assertEqual(normalize("deepseek/deepseek-v4.1-flash-1017"),
-                         "deepseek/deepseek-v4.1-flash-1017")
-        self.assertEqual(normalize("openrouter/deepseek/deepseek-v4.1-flash-1017"),
-                         "deepseek/deepseek-v4.1-flash-1017")
+    def test_normalize_upgrades_bare_slugs_and_keeps_qualified_models(self) -> None:
+        self.assertEqual(normalize("deepseek/deepseek-v4.1-flash-1017"), DEFAULT)
+        self.assertEqual(normalize("  openrouter/deepseek/deepseek-v4.1-flash-1017 \n"), DEFAULT)
+        self.assertEqual(normalize("acme/model"), "openrouter/acme/model")
+        self.assertEqual(normalize("zai-coding-plan/glm-5.4"), "zai-coding-plan/glm-5.4")
         # openrouter/auto is a real OpenRouter slug, not a provider prefix.
-        self.assertEqual(normalize("openrouter/auto"), "openrouter/auto")
+        self.assertEqual(normalize("openrouter/auto"), "openrouter/openrouter/auto")
+
+    def test_parse_splits_the_provider_from_the_model(self) -> None:
+        self.assertEqual(parse("zai-coding-plan/glm-5.4"), ("zai-coding-plan", "glm-5.4"))
+        self.assertEqual(parse("openrouter/vendor/model"), ("openrouter", "vendor/model"))
+        self.assertEqual(parse("vendor/model"), ("openrouter", "vendor/model"))
 
     def test_rejects_bad_slugs(self) -> None:
         for value in ("", "   ", "just-a-model", "a b/c", "https://example.com/x"):
@@ -48,23 +64,87 @@ class ModelConfigTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=repr(value)):
                 normalize(value)
 
-    def test_save_load_describe_and_clear(self) -> None:
-        before = describe(self.path)
-        self.assertFalse(before["configured"])
-        self.assertEqual(before["effective"], f"openrouter/{DEFAULT}")
-
-        saved = save(self.path, "openrouter/deepseek/deepseek-v4.1-flash-1017")
+    def test_load_falls_back_to_the_legacy_file_until_it_is_replaced(self) -> None:
+        self.assertEqual(load(self.path), "")
+        self.legacy.write_text("vendor/legacy\n")
+        self.assertEqual(load(self.path), "openrouter/vendor/legacy")
+        self.assertTrue(self.legacy.exists())
+        saved = save(self.path, "zai-coding-plan/glm-5.4")
         self.assertTrue(saved["configured"])
-        self.assertEqual(saved["model"], "deepseek/deepseek-v4.1-flash-1017")
-        self.assertEqual(load(self.path), "deepseek/deepseek-v4.1-flash-1017")
+        self.assertEqual(load(self.path), "zai-coding-plan/glm-5.4")
+        self.assertTrue(self.path.exists())
+        self.assertFalse(self.legacy.exists())   # the first save removes the legacy file
 
-        self.assertTrue(clear(self.path))
+    def test_describe_reports_the_effective_model_and_its_provider(self) -> None:
+        empty = describe(self.path)
+        self.assertEqual(sorted(empty), ["configured", "default", "model", "provider"])
+        self.assertFalse(empty["configured"])
+        self.assertEqual((empty["model"], empty["default"], empty["provider"]), (DEFAULT, DEFAULT, "openrouter"))
+        saved = save(self.path, "zai-coding-plan/glm-5.4")
+        self.assertTrue(saved["configured"])
+        self.assertEqual(saved["model"], "zai-coding-plan/glm-5.4")
+        self.assertEqual(saved["default"], DEFAULT)
+        self.assertEqual(saved["provider"], "zai-coding-plan")
+        self.assertEqual(load(self.path), "zai-coding-plan/glm-5.4")
+
+    def test_save_and_clear_remove_both_files(self) -> None:
+        save(self.path, "vendor/first")
+        self.legacy.write_text("vendor/legacy\n")
+        clear(self.path)
         self.assertFalse(self.path.exists())
-        self.assertFalse(describe(self.path)["configured"])
+        self.assertFalse(self.legacy.exists())
+        self.assertEqual(describe(self.path)["model"], DEFAULT)
 
     def test_blank_save_clears(self) -> None:
         save(self.path, "acme/model")
-        save(self.path, "")
+        saved = save(self.path, "")
+        self.assertFalse(self.path.exists())
+        self.assertFalse(saved["configured"])
+
+    def test_patch_models_are_qualified_from_every_source(self) -> None:
+        # --model, then the project override, then the dashboard default, then
+        # OPENROUTER_MODEL, then the built-in model.
+        with patch.dict("os.environ", {"XDG_CONFIG_HOME": self.tmp.name, "OPENROUTER_MODEL": ""}):
+            self.assertEqual(patch_model("acme/web", None), DEFAULT)   # the built-in default
+            self.assertEqual(patch_model("acme/web", "vendor/cli"), "openrouter/vendor/cli")
+            self.assertEqual(patch_model("acme/web", "zai-coding-plan/glm-5.4"), "zai-coding-plan/glm-5.4")
+            project = patch_model_path("acme/web")
+            project.parent.mkdir(parents=True)
+            project.write_text("zai-coding-plan/glm-5.4\n")
+            self.assertEqual(patch_model("acme/web", None), "zai-coding-plan/glm-5.4")
+            default = patch_model_path()
+            default.parent.mkdir(parents=True, exist_ok=True)
+            default.write_text("openrouter/auto\n")
+            self.assertEqual(patch_model("other/repo", None), "openrouter/openrouter/auto")   # the dashboard default
+            self.assertEqual(patch_model("acme/web", None), "zai-coding-plan/glm-5.4")        # the project override
+            with patch.dict("os.environ", {"OPENROUTER_MODEL": "vendor/env"}):
+                self.assertEqual(patch_model("other/repo", None), "openrouter/openrouter/auto")   # a saved default comes first
+            default.unlink()
+            for value in ("vendor/env", "openrouter/vendor/env"):
+                with self.subTest(OPENROUTER_MODEL=value), patch.dict("os.environ", {"OPENROUTER_MODEL": value}):
+                    self.assertEqual(patch_model("other/repo", None), "openrouter/vendor/env")
+            with patch.dict("os.environ", {"OPENROUTER_MODEL": "zai-coding-plan/glm-5.4"}):
+                self.assertEqual(patch_model("other/repo", None), "zai-coding-plan/glm-5.4")
+            with patch.dict("os.environ", {"OPENROUTER_MODEL": "not a model"}):
+                with self.assertRaises(ValueError):
+                    patch_model("other/repo", None)
+
+    def test_command_line_sets_shows_and_resets(self) -> None:
+        script = Path(__file__).resolve().parent.parent / "scripts" / "model_config.py"
+
+        def run(*args: str):
+            return subprocess.run([sys.executable, str(script), "--config", str(self.path), *args],
+                                  capture_output=True, text=True)
+
+        self.legacy.write_text("vendor/legacy\n")
+        self.assertEqual(run("show").stdout.strip(), "openrouter/vendor/legacy")
+        self.assertEqual(json.loads(run("set", "zai-coding-plan/glm-5.4").stdout)["model"], "zai-coding-plan/glm-5.4")
+        self.assertFalse(self.legacy.exists())
+        self.assertEqual(run("show").stdout.strip(), "zai-coding-plan/glm-5.4")
+        self.assertEqual(run("set", "bad model").returncode, 1)
+        self.assertEqual(load(self.path), "zai-coding-plan/glm-5.4")
+        self.assertEqual(json.loads(run("reset").stdout),
+                         {"model": DEFAULT, "configured": False, "default": DEFAULT, "provider": "openrouter"})
         self.assertFalse(self.path.exists())
 
 

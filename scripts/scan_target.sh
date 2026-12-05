@@ -58,11 +58,12 @@ if (( prepare_only )); then
   exit 0
 fi
 require_docker
-require_key
 
 for p in $phases; do
+  # Saved phase models are already provider-qualified.
   phase_model="${phase_models[$p]:-}"
-  if [[ -n "$phase_model" ]]; then phase_model="openrouter/$phase_model"; log "phase $p model: $phase_model"; else phase_model="$CODECOME_MODEL"; fi
+  if [[ -n "$phase_model" ]]; then log "phase $p model: $phase_model"; else phase_model="$CODECOME_MODEL"; fi
+  require_key "$phase_model"
   if ! CODECOME_MODEL="$phase_model" run_phase "$work" "$p"; then
     log "phase $p failed for $slug; stopping (workspace kept for inspection)"
     exit 1

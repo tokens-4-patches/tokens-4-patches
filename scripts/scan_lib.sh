@@ -34,13 +34,29 @@ require_docker() {
   docker info >/dev/null 2>&1 || die "Docker is not reachable as $(id -un). Group membership reaches new sessions only; on the host run: sudo bash bootstrap/docker_access.sh" "$UNAVAILABLE"
 }
 
-require_key() {
-  [[ -n "${OPENROUTER_API_KEY:-}" ]] || die "OPENROUTER_API_KEY is not set; add it to ${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env" "$UNAVAILABLE"
+# Each provider reads its key from its own variable. OpenCode calls the
+# Z.AI Coding Plan key ZHIPU_API_KEY; the operator's .env names it ZAI_API_KEY.
+provider_key_var() {
+  case "$1" in
+    zai-coding-plan/*) printf 'ZAI_API_KEY' ;;
+    *) printf 'OPENROUTER_API_KEY' ;;
+  esac
 }
 
-# One model slug for every phase unless a phase model is saved. The model
-# module prints the provider-qualified form CodeCome expects.
-CODECOME_MODEL="${CODECOME_MODEL:-$(python3 "$APP/scripts/model_config.py" --config "$ROOT/config/openrouter.model" show)}"
+if [[ -n "${ZAI_API_KEY:-}" ]]; then
+  export ZHIPU_API_KEY="$ZAI_API_KEY"
+fi
+
+# Fail before anything is spent when the key for a model's provider is missing.
+require_key() {
+  local name
+  name="$(provider_key_var "$1")"
+  [[ -n "${!name:-}" ]] || die "$name is not set for model $1; add it to ${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env" "$UNAVAILABLE"
+}
+
+# One model for every phase unless a phase model is saved. The model module
+# prints the provider-qualified form CodeCome expects.
+CODECOME_MODEL="${CODECOME_MODEL:-$(python3 "$APP/scripts/model_config.py" --config "$ROOT/config/model.txt" show)}"
 
 # CodeCome targets OpenCode 1.x (>=1.14.50), while the interactive OpenCode
 # app may be 2.x. Keep a separate 1.x binary for harness processes and put an

@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 import model_config
+import providers
 
 AGENT = "private-patch"
 MAX_FILE = 48 * 1024
@@ -159,14 +160,17 @@ def run(job_dir, workspace, binary, key, model, message, *, lock_fd=None):
                    "external_directory": "deny"}
     agent_prompt = Path(__file__).with_name("patch-agent.md").read_text(encoding="utf-8")
     config = {"permission": permissions, "agent": {AGENT: {"mode": "primary", "prompt": agent_prompt}}, "plugin": []}
-    env = {"PATH": os.defpath, "HOME": str(job_dir), "OPENROUTER_API_KEY": key,
+    # Only the key of the model's provider reaches the session, under the
+    # name OpenCode reads for it (ZHIPU_API_KEY for the Z.AI Coding Plan).
+    model = model_config.effective(model)
+    env = {"PATH": os.defpath, "HOME": str(job_dir), providers.PROVIDERS[model_config.parse(model)[0]].key_env: key,
            "OPENCODE_CONFIG_CONTENT": json.dumps(config), "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
     for name in ("data", "config", "state", "cache"):
         env[f"XDG_{name.upper()}_HOME"] = str(job_dir / name)
     events = job_dir / "events.jsonl"
     session = last_session(events)
     command = [str(binary.resolve()), "run", "--pure", "--format", "json", "--dir", str(workspace),
-               "--agent", AGENT, "--model", model_config.effective(model), "--title", "Private patch"]
+               "--agent", AGENT, "--model", model, "--title", "Private patch"]
     if session:
         command.extend(["--session", session])
     try:
