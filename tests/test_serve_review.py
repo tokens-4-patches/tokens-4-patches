@@ -18,6 +18,7 @@ from serve_review import make_server
 import github_credential
 import model_catalog
 import model_config
+import review_records
 import review_submission
 from serve_status import public_status
 
@@ -104,6 +105,22 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertNotIn(str(self.db), page)
         self.assertNotIn('private-fixture-sentinel', page)
+
+    def test_scanner_rejections_skip_the_review_queue(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        work = root / 'runs/project'
+        (work / 'meta.json').parent.mkdir(parents=True)
+        (work / 'meta.json').write_text('{"repo":"owner/project"}')
+        for index, state in enumerate(('REJECTED', 'DUPLICATE'), 1):
+            directory = work / 'itemdb/findings' / state
+            directory.mkdir(parents=True)
+            (directory / f'CC-{index:02d}-example.md').write_text(
+                f'---\nid: CC-{index:02d}\nstatus: {state}\ntitle: Example\n---\n## Summary\nExample.\n')
+        rows = review_records.inventory(root, self.db)['findings']
+        self.assertEqual({row['state'] for row in rows}, {'Rejected', 'Duplicate'})
+        self.assertEqual({row['review'] for row in rows}, {'not_applicable'})
 
     def test_private_desk_indexes_findings_and_persists_only_authorized_changes(self):
         root = self.db.parent

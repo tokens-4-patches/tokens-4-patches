@@ -28,6 +28,7 @@ class PatchDiscoveryTest(unittest.TestCase):
         finding.parent.mkdir(parents=True)
         (work / "meta.json").write_text(json.dumps({"repo": self.repo}))
         finding.write_text("---\nid: CC-01\ntitle: Example\nconfidence: CONFIRMED\nstatus: CONFIRMED\n---\n## Summary\nExample.\n")
+        self.finding = finding
         with closing(sqlite3.connect(self.root / "state/findings.sqlite3")) as db, db:
             db.execute("CREATE TABLE submissions (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)")
             db.execute("INSERT INTO submissions VALUES (?, ?)",
@@ -49,6 +50,16 @@ class PatchDiscoveryTest(unittest.TestCase):
                                    "result": "pull_request_opened"}])
         eligible.assert_called_once_with("token", self.repo, self.ghsa)
         self.assertTrue(start.call_args.args[-1])
+
+    def test_a_finding_reclassified_as_rejected_does_not_start_a_job(self):
+        rejected = self.finding.parent.parent / "REJECTED"
+        rejected.mkdir()
+        self.finding.write_text("---\nid: CC-01\ntitle: Example\nconfidence: CONFIRMED\nstatus: REJECTED\n---\n## Summary\nExample.\n")
+        self.finding.rename(rejected / self.finding.name)
+        result, eligible, start = self.run_discovery()
+        self.assertEqual(result, [])
+        eligible.assert_not_called()
+        start.assert_not_called()
 
     def test_a_removed_target_is_not_started(self):
         (self.root / "config/repos.txt").write_text("")
@@ -99,6 +110,7 @@ class PatchDiscoveryTest(unittest.TestCase):
         self.assertEqual(result[0]["status"], "would_start")
         eligible.assert_called_once()
         start.assert_not_called()
+        self.assertFalse((self.state / "patch-discovery.json").exists())
 
     def test_the_limit_counts_started_jobs(self):
         second = "owner/other"

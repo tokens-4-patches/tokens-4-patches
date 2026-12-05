@@ -30,7 +30,7 @@ from target_visibility import atomic_text
 
 MAX_JOB = 64 * 1024
 WAITING_FOR_FORK = "The report needs to be accepted and have a separate temporary private fork."
-CHECK_SECONDS = 600
+CHECK_SECONDS = 300
 LOW_WATER = 200
 
 
@@ -57,6 +57,8 @@ def candidates(data_root: Path) -> list[tuple[str, str]]:
     for row in saved_findings(data_root):
         repo, finding = row.get("repo"), row.get("id")
         if not isinstance(repo, str) or not isinstance(finding, str) or repo.casefold() not in pool:
+            continue
+        if row.get("state") not in ("Confirmed", "Exploited"):
             continue
         entry = submissions.get(f"{repo}#{finding}", {})
         if not isinstance(entry, dict) or entry.get("status") != "submitted":
@@ -169,8 +171,6 @@ def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bo
                         results.append({"repo": repo, "ghsa": ghsa, "status": "would_check"})
                         continue
                     ok, reason = eligible(token, repo, ghsa)
-                    cursor[key] = now
-                    changed = True
                     results.append({"repo": repo, "ghsa": ghsa,
                                     "status": "would_start" if ok else "waiting",
                                     **({} if ok else {"reason": reason})})

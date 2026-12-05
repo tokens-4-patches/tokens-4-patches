@@ -91,7 +91,7 @@ export function Timestamp({ value, children, className = "", ...options }) {
 // detail panels do not grow separate colour mappings.
 const STATUS_TONES = {
   open: "info", submitted: "success", in_flight: "info", uncertain: "warning",
-  blocked: "danger", irrelevant: "neutral",
+  blocked: "danger", irrelevant: "neutral", not_applicable: "neutral",
   PENDING: "warning", CONFIRMED: "success", EXPLOITED: "danger",
   REJECTED: "neutral", DUPLICATE: "neutral",
   Pending: "warning", Confirmed: "success", Exploited: "danger",

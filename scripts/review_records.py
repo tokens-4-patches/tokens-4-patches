@@ -92,7 +92,8 @@ def inventory(root, db, jobs=None):
         entry = submissions.get(key, {})
         status = entry.get('status')
         row['review'] = status if status in ('submitted', 'in_flight', 'uncertain', 'blocked') else (
-            'irrelevant' if key in reviews else 'open')
+            'irrelevant' if key in reviews else
+            'not_applicable' if row['state'] in ('Rejected', 'Duplicate') else 'open')
         if status == 'blocked':
             for field in ('blocked_reason', 'issue_url', 'policy_url', 'policy_path'):
                 value = entry.get(field)

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ActionMenu, Accordion, Alert, BodyShort, Button, Dialog, Heading, Link, Pagination, ProgressBar, Select, Switch, TextField } from '@navikt/ds-react';
+import { ActionMenu, Accordion, Alert, BodyShort, Button, Dialog, Heading, Link, Pagination, ProgressBar, Select, Stepper, Switch, TextField } from '@navikt/ds-react';
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
 import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
@@ -10,7 +10,15 @@ import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ModelProviderSta
 const findingsPage = location.pathname !== '/';
 const title = findingsPage ? 'Findings' : 'Admin dashboard';
 const storageKey = 't4p-admin-token';
-const reviewNames = { open: 'Open', submitted: 'Submitted', uncertain: 'Uncertain', in_flight: 'In progress', blocked: 'Blocked', irrelevant: 'Irrelevant' };
+const reviewNames = {
+  open: 'Awaiting review',
+  not_applicable: 'Not reviewed',
+  submitted: 'Submitted',
+  uncertain: 'Uncertain',
+  in_flight: 'Submitting',
+  blocked: 'Blocked',
+  irrelevant: 'Dismissed',
+};
 const blockedNames = {
   private_vulnerability_reporting_disabled: 'Private vulnerability reporting is disabled. A detail-free enablement issue was opened so the owner can turn it on.',
   security_policy: 'The repository has a security policy. Follow it instead of opening a public issue.',
@@ -93,12 +101,79 @@ function detailValue(key, value) {
   return value;
 }
 
+// A saved finding proves the recon and proposal phases ran. Challenge and
+// validation are only marked complete when the verdict proves they finished;
+// a pending finding may still be waiting on either of them. Report and
+// submission are inferred from the saved report and the submission ledger.
+function findingPhaseProgress(item) {
+  const completed = new Set([1, 2]);
+  const terminal = item.state === 'Rejected' || item.state === 'Duplicate';
+  const submissionStarted = ['submitted', 'in_flight', 'uncertain', 'blocked'].includes(item.review);
+  if (terminal) {
+    completed.add(3);
+    if (submissionStarted) {
+      completed.add(4);
+      completed.add(6);
+      if (item.review === 'submitted') completed.add(7);
+    }
+    return { completed, active: submissionStarted ? 7 : 3 };
+  }
+  const validated = item.state === 'Confirmed' || item.state === 'Exploited';
+  if (validated) {
+    completed.add(3);
+    completed.add(4);
+  }
+  if (item.state === 'Exploited') completed.add(5);
+  const reported = validated && Boolean(item.summary);
+  if (reported) completed.add(6);
+  if (item.review === 'submitted') completed.add(7);
+  let active = 6;
+  if (item.state === 'Pending') active = 3;
+  else if (item.review === 'submitted') active = 7;
+  else if (reported) active = item.review === 'irrelevant' ? 6 : 7;
+  return { completed, active };
+}
+
+function findingProgressNote(item) {
+  const terminal = item.state === 'Rejected' || item.state === 'Duplicate';
+  if (terminal) {
+    if (item.review === 'submitted') return `Submitted to GitHub before this finding was marked ${item.state.toLowerCase()}.`;
+    if (['in_flight', 'uncertain', 'blocked'].includes(item.review)) return `A submission was started before this finding was marked ${item.state.toLowerCase()}.`;
+    return item.state === 'Rejected'
+      ? 'Rejected by the scanner. This finding is not eligible for reporting or submission.'
+      : 'Closed as a duplicate by the scanner. This finding is not eligible for reporting or submission.';
+  }
+  if (item.state === 'Pending') return 'Not validated yet. Challenge and sandbox validation results are still pending.';
+  if (item.review === 'submitted') return 'Submitted to GitHub.';
+  if (item.review === 'in_flight') return 'Submission to GitHub is in progress.';
+  if (item.review === 'uncertain') return 'Submission outcome is uncertain. Check GitHub and reconcile it here.';
+  if (item.review === 'blocked') return 'GitHub submission is blocked for this repository.';
+  if (item.review === 'irrelevant') return 'Dismissed during review. It will not be submitted.';
+  if (item.verified && item.summary) return 'Validated with saved evidence. Ready for GitHub submission.';
+  if (item.verified) return 'Validated with saved evidence. The local report is not complete yet.';
+  return 'Not verified with saved evidence. It cannot be submitted.';
+}
+
+function FindingProgress({ item }) {
+  const { completed, active } = findingPhaseProgress(item);
+  return <section className="finding-stepper">
+    <div className="finding-stepper-scroll">
+      <Stepper aria-label="Scan phases" orientation="horizontal" activeStep={active}>
+        {stageNames.map((name, index) => <Stepper.Step key={name} interactive={false}
+          completed={completed.has(index + 1)}>{name}</Stepper.Step>)}
+      </Stepper>
+    </div>
+    <BodyShort size="small" className="muted">{findingProgressNote(item)}</BodyShort>
+  </section>;
+}
+
 function FindingDetail({ item, change, busy, request }) {
   const fields = [['Severity', 'severity'], ['Confidence', 'confidence'], ['Category', 'category'], ['CWE', 'cwe'], ['Language', 'language'],
-    ['Created', 'created_at'], ['Updated', 'updated_at'], ['GitHub', 'github'], ['Patch', 'patch']];
+    ['Created', 'created_at'], ['Updated', 'updated_at'], ['Advisory state', 'github'], ['Patch state', 'patch']];
   const decision = item.review === 'open' ? 'irrelevant' : 'open';
   return <div className="detail-body">
     <Heading level="3" size="small">{item.id}: {item.title}</Heading>
+    <FindingProgress item={item}/>
     {['summary', 'remediation idea'].map(key => item[key] && <section key={key}><strong>{key === 'summary' ? 'Summary' : 'Remediation idea'}</strong><BodyShort className="report-text">{item[key]}</BodyShort></section>)}
     <dl className="record-fields">{fields.map(([label, key]) => item[key] && <div key={key}><dt>{label}</dt><dd>{detailValue(key, item[key])}</dd></div>)}</dl>
     {item.advisory && <ExternalLink href={`https://github.com/${item.repo}/security/advisories/${item.advisory}`}>{item.advisory}</ExternalLink>}
@@ -255,8 +330,8 @@ function Records({ data, busy, change, request, message }) {
   const columns = findingsPage ? [
     {id: 'title', header: 'Finding', isRowHeader: true, width: {defaultValue: 340, grow: 3}, bodyCell: r => <span className="cell-stack"><strong>{r.title}</strong><small>{r.id}</small></span>},
     {id: 'repo', header: 'Project', width: {defaultValue: 240, grow: 1}},
-    {id: 'state', header: 'Status', width: {defaultValue: 128, autoResizeOnce: true, resizeMin: 96, resizeMax: 160}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
-    {id: 'review', header: 'Review', width: {defaultValue: 136, autoResizeOnce: true, resizeMin: 96, resizeMax: 170}, bodyCell: r => <StatusTag value={r.review} label={reviewNames[r.review] || r.review}/>},
+    {id: 'state', header: 'Verdict', width: {defaultValue: 128, autoResizeOnce: true, resizeMin: 96, resizeMax: 160}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
+    {id: 'review', header: 'Review', width: {defaultValue: 160, autoResizeOnce: true, resizeMin: 120, resizeMax: 200}, bodyCell: r => <StatusTag value={r.review} label={reviewNames[r.review] || r.review}/>},
     {id: 'created_at', header: 'Created', align: 'right', width: {defaultValue: 144, autoResizeOnce: true, resizeMin: 104, resizeMax: 184},
       bodyCell: r => r.created_at ? <Timestamp value={r.created_at} compact/> : 'Unknown'},
   ] : [
@@ -299,13 +374,15 @@ function Records({ data, busy, change, request, message }) {
   const current = Math.min(page, pages);
   const label = findingsPage ? 'Findings' : 'Projects';
   const detailsPanel = {expandedRowIds: expanded, onExpandedRowIdsChange: setExpanded, getContent: item => <FindingDetail key={idFor(item)} item={item} busy={busy} change={change} request={request}/>};
-  return <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'} action={!findingsPage && <SpendTotal amount={data.total_spend_usd}/>}>
+  return <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'}
+    description={findingsPage ? 'Verdict is the scanner result after challenge and validation. Review is the operator decision and the GitHub submission step, not the advisory state.' : undefined}
+    action={!findingsPage && <SpendTotal amount={data.total_spend_usd}/>}>
     <FilterableGrid label={label} className={findingsPage ? undefined : 'project-grid'} query={query} onQueryChange={q => {setQuery(q); setPage(1);}} data={rows.slice((current - 1) * 20, current * 20)} columns={gridColumns}
-      filters={findingsPage && <Select size="small" label="Status" hideLabel value={filter} onChange={e => {setFilter(e.target.value); setPage(1);}}>
+      filters={findingsPage && <Select size="small" label="Filter findings" hideLabel value={filter} onChange={e => {setFilter(e.target.value); setPage(1);}}>
         <option value="active">Active findings</option>
         <option value="all">All statuses</option>
         <optgroup label="Review">{Object.entries(reviewNames).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</optgroup>
-        <optgroup label="Finding state">{Object.entries(findingStates).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</optgroup>
+        <optgroup label="Verdict">{Object.entries(findingStates).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</optgroup>
       </Select>}
       defaultSettings={gridDefaults(gridColumns)} getRowId={idFor} tableProps={{layout: 'fixed', sorting: {sortOrder, onSortOrderChange: value => {setSort(value); setPage(1);}}, ...(findingsPage && {detailsPanel}), emptyContent: `No matching ${label.toLowerCase()}.`}} />
     {pages > 1 && <Pagination className="findings-pagination" page={current} count={pages} onPageChange={setPage} srHeading={{tag: 'h2', text: 'Record pages'}} />}
@@ -341,38 +418,23 @@ function Records({ data, busy, change, request, message }) {
 const rateNames = {core: 'REST core', search: 'Search', code_search: 'Code search', graphql: 'GraphQL'};
 const rateOrder = ['core', 'search', 'code_search', 'graphql'];
 
-function rateRow(name, item) {
-  const limit = Number(item?.limit) || 0;
-  const used = Number.isFinite(item?.used) ? item.used : Math.max(0, limit - (Number(item?.remaining) || 0));
-  const remaining = Number.isFinite(item?.remaining) ? item.remaining : Math.max(0, limit - used);
-  const percent = limit ? Math.min(100, (used / limit) * 100) : 0;
-  const tone = percent >= 90 ? 'danger' : percent >= 70 ? 'warning' : 'info';
-  const period = item?.period_seconds === 60 ? 'minute' : 'hour';
-  return <div className="github-rate-limit" key={name}>
-    <div className="rate-limit-heading">
-      <strong>{rateNames[name] || name}</strong>
-      <span>{used.toLocaleString()} / {limit.toLocaleString()} used this {period}</span>
-    </div>
-    <ProgressBar size="small" value={used} valueMax={limit} data-color={tone} aria-label={`${rateNames[name] || name} rate limit`}/>
-    <BodyShort size="small" className="muted">
-      {remaining.toLocaleString()} remaining{item?.reset ? <> · resets <Timestamp value={item.reset * 1000}/></> : null}
-    </BodyShort>
-  </div>;
-}
-
 function GithubRateLimit({ data }) {
   const resources = data?.resources && typeof data.resources === 'object' ? data.resources : {};
-  const names = rateOrder.filter(name => resources[name]);
-  if (!names.length) {
-    return <Panel title="GitHub API rate limit" description="Live values appear after the worker makes a GitHub request.">
-      <BodyShort size="small" className="muted">{data?.source === 'unavailable' ? 'No rate-limit data yet. Save a GitHub token and let the worker make one request.' : 'No rate-limit data recorded yet.'}</BodyShort>
-    </Panel>;
-  }
-  const live = data.source === 'live';
-  return <Panel title="GitHub API rate limit" description={live ? 'Current values reported by GitHub. Response headers win when they disagree.' : 'Estimated from this worker’s own requests until GitHub can be reached.'}>
-    <div className="rate-limit-list">{names.map(name => rateRow(name, resources[name]))}</div>
-    {data.error && <BodyShort size="small" role="status">{data.error}</BodyShort>}
-  </Panel>;
+  const core = resources.core;
+  if (!core) return null;
+  const limit = Number(core.limit) || 0;
+  const used = Number.isFinite(core.used) ? core.used : Math.max(0, limit - (Number(core.remaining) || 0));
+  const percent = limit ? Math.min(100, (used / limit) * 100) : 0;
+  const tone = percent >= 90 ? 'danger' : percent >= 70 ? 'warning' : 'info';
+  const detail = rateOrder.filter(name => resources[name]).map(name => {
+    const item = resources[name];
+    return `${rateNames[name]}: ${Number(item.used || 0).toLocaleString()}/${Number(item.limit || 0).toLocaleString()}`;
+  }).join(' · ');
+  return <div className="rate-limit-footer" title={`${detail}${data.source === 'live' ? '' : ' (estimated)'}`}>
+    <span>GitHub API</span>
+    <ProgressBar size="small" value={used} valueMax={limit} data-color={tone} aria-label="GitHub REST core rate limit"/>
+    <span>{used.toLocaleString()} / {limit.toLocaleString()}{core.reset ? <> · resets <Timestamp value={core.reset * 1000}/></> : null}{data.source === 'live' ? '' : ' · estimate'}</span>
+  </div>;
 }
 
 function GithubSettings({ saved, preview, change, busy }) {
@@ -433,7 +495,7 @@ function Desk() {
       action={data && <div className="table-actions"><Button variant="secondary" loading={busy} onClick={() => refresh()}>Refresh</Button><Button variant="tertiary" disabled={busy} onClick={lock}>Lock</Button></div>}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <GithubRateLimit data={data.github_rate}/>}{!findingsPage && <Accordion className="settings-accordion">
+      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <Accordion className="settings-accordion">
         <Accordion.Item>
           <Accordion.Header>Settings</Accordion.Header>
           <Accordion.Content>
@@ -447,7 +509,7 @@ function Desk() {
             <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/>
           </Accordion.Content>
         </Accordion.Item>
-      </Accordion>}</ModelCatalogProvider>}
+      </Accordion>}{!findingsPage && <GithubRateLimit data={data.github_rate}/>}</ModelCatalogProvider>}
   </Shell>;
 }
 createRoot(document.getElementById('root')).render(<Desk/>);
