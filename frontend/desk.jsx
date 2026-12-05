@@ -260,10 +260,10 @@ function Records({ data, busy, change, request, message }) {
     {id: 'created_at', header: 'Created', align: 'right', width: {defaultValue: 144, autoResizeOnce: true, resizeMin: 104, resizeMax: 184},
       bodyCell: r => r.created_at ? <Timestamp value={r.created_at} compact/> : 'Unknown'},
   ] : [
-    {id: 'repo', header: 'Project', isRowHeader: true, width: {defaultValue: 280}, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
+    {id: 'repo', header: 'Project', isRowHeader: true, width: {defaultValue: 280, grow: 1}, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
     {id: 'visibility', header: 'Public listing', width: {defaultValue: 190}, bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'
       : <Switch className="visibility-switch" size="small" checked={r.visibility === 'Public'} disabled={busy} onChange={() => visibility(r)}>{r.visibility}</Switch>},
-    {id: 'count', header: 'Findings', align: 'right', width: {defaultValue: 110}},
+    {id: 'count', header: 'Findings', align: 'right', width: {defaultValue: 120}},
     {id: 'running', header: 'Activity', width: {defaultValue: 210}, bodyCell: r => <Activity row={r} queued={data.queued?.includes(r.repo)}/>},
     {id: 'spend', header: 'Est. spend', align: 'right', width: {defaultValue: 150}, bodyCell: r => Number.isFinite(r.spend) ? formatUsd(r.spend) : '—'},
     {id: 'actions', header: 'Actions', align: 'right', width: {defaultValue: 260}, bodyCell: r => {

@@ -105,6 +105,10 @@ body { margin: 0; }
 .toolbar .search { flex: 1 1 12rem; max-width: 22rem; }
 .table-preferences { margin-inline-start: auto; }
 .aksel-data-grid th[data-align="right"] .aksel-data-table__th-sort-button { justify-content: flex-end; }
+/* Keep the label aligned with the numeric cells. The unsorted icon is hidden
+   until hover, so placing it before the label stops it reflowing the header. */
+.aksel-data-grid th[data-align="right"] .aksel-data-table__th-sort-icon { order: -1; margin-left: 0; }
+.data-grid .aksel-data-table__th-content { min-width: 0; }
 
 .scan-overview {
   --schedule-ink: #203d65;

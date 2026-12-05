@@ -6,9 +6,9 @@ import { compareGridRows, FilterableGrid, gridDefaults } from "./grid";
 
 const projectKey = item => item.repo;
 const columns = [
-  { id: "repo", header: "Project", isRowHeader: true, isSortable: true, width: { defaultValue: 320 }, bodyCell: item => item.repo },
+  { id: "repo", header: "Project", isRowHeader: true, isSortable: true, width: { defaultValue: 320, grow: 1 }, bodyCell: item => item.repo },
   { id: "position", header: "Scan order", isSortable: true, align: "right", width: { defaultValue: 160 }, bodyCell: item => item.order },
-  { id: "cost", header: "Estimated spend", isSortable: true, align: "right", width: { defaultValue: 240 }, bodyCell: item => item.cost == null ? item.spendAvailable ? "No recorded spend" : "Unavailable" : formatUsd(item.cost) },
+  { id: "cost", header: "Estimated spend", isSortable: true, align: "right", width: { defaultValue: 200 }, bodyCell: item => item.cost == null ? item.spendAvailable ? "No recorded spend" : "Unavailable" : formatUsd(item.cost) },
 ];
 const defaultSettings = gridDefaults(columns);
 
