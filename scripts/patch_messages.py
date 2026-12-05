@@ -232,6 +232,17 @@ def _sent(state, key, job, surface, event, body):
     _mark(state, key, body, surface, event, _job_key(job), "sent", 200)
 
 
+def _post_review_comment(token, repo, number, body, api):
+    """Fallback for workspace PRs: a review summary appears in the conversation."""
+    try:
+        api(token, f"/repos/{repo}/pulls/{number}/reviews", {"body": body, "event": "COMMENT"})
+    except urllib.error.HTTPError as exc:
+        if exc.code in (403, 404):
+            exc.close()
+            raise SurfaceUnavailable("GitHub does not accept comments on this temporary fork pull request.") from None
+        raise
+
+
 def _post_graphql_comment(token, repo, number, body, api):
     pull = api(token, f"/repos/{repo}/pulls/{number}")
     subject = pull.get("node_id") if isinstance(pull, dict) else None
@@ -275,7 +286,10 @@ def post_comment(token, surface, job, body, api=None, *, state=None, event="comm
                 if exc.code != 404:
                     raise
                 exc.close()
-                _post_graphql_comment(token, repo, number, body, api)
+                try:
+                    _post_graphql_comment(token, repo, number, body, api)
+                except (SurfaceUnavailable, ValueError, KeyError, TypeError):
+                    _post_review_comment(token, repo, number, body, api)
         else:
             api(token, f"/repos/{job['repo']}/security-advisories/{job['ghsa']}/comments", {"body": body})
     except Exception as exc:

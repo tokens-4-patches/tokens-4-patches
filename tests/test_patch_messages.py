@@ -150,6 +150,29 @@ class PatchMessagesTest(unittest.TestCase):
             "token", "pr", job, "Updated.", api=api, state=self.state, event="reply:pr:1"))
         self.assertTrue(any(path == "/graphql" for path, _ in calls))
 
+    def test_pr_replies_use_a_review_when_graphql_comments_are_forbidden(self):
+        calls = []
+        job = {"repo": self.repo, "ghsa": self.ghsa,
+               "fork": {"name": "owner/project-ghsa"},
+               "url": "https://github.com/owner/project-ghsa/pull/1"}
+
+        def api(token, path, payload=None):
+            calls.append((path, payload))
+            if path.startswith("/repos/owner/project-ghsa/issues/"):
+                raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+            if path == "/repos/owner/project-ghsa/pulls/1":
+                return {"node_id": "PR_node"}
+            if path == "/graphql":
+                return {"data": {"addComment": None},
+                        "errors": [{"message": "This action is forbidden on workspace repositories."}]}
+            if path == "/repos/owner/project-ghsa/pulls/1/reviews":
+                return {"id": 1}
+            return {}
+
+        self.assertTrue(patch_messages.post_comment(
+            "token", "pr", job, "Updated.", api=api, state=self.state, event="reply:pr:2"))
+        self.assertTrue(any(path.endswith("/reviews") for path, _ in calls))
+
     def test_message_log_is_private_sqlite_state(self):
         calls = []
 
