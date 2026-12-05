@@ -16,54 +16,51 @@ function Working({ children }) {
   return <span className="working"><span className="spinner" aria-hidden="true" />{children}</span>;
 }
 
-function remainingText(remaining) {
-  if (remaining <= 0) return "0h 0m 0s";
-  if (remaining >= 86400) return `${Math.floor(remaining / 86400)}d ${Math.floor((remaining % 86400) / 3600)}h`;
-  if (remaining >= 3600) return `${Math.floor(remaining / 3600)}h ${Math.floor((remaining % 3600) / 60)}m`;
-  if (remaining >= 60) return `${Math.floor(remaining / 60)}m ${remaining % 60}s`;
-  return `${remaining}s`;
-}
-
-function NextScan({ timestamp, runningNow }) {
+function NextScan({ cycle, loading, loaded }) {
+  const status = cycle?.status;
+  const running = status === "running";
+  const next = !running && status === "waiting" && Number.isFinite(cycle.next_run) ? cycle.next_run * 1000 : NaN;
+  const scheduled = Number.isFinite(new Date(next).getTime());
   const [now, setNow] = useState(Date.now);
-  const known = Number.isFinite(timestamp) && !runningNow;
   useEffect(() => {
     setNow(Date.now());
-    if (!known || Date.now() >= timestamp) return;
+    if (!scheduled || Date.now() >= next) return;
     const timer = setInterval(() => {
       const current = Date.now();
       setNow(current);
-      if (current >= timestamp) clearInterval(timer);
+      if (current >= next) clearInterval(timer);
     }, 1000);
     return () => clearInterval(timer);
-  }, [timestamp, known]);
+  }, [next, scheduled]);
 
-  const remaining = runningNow ? 0 : known ? Math.max(0, Math.ceil((timestamp - now) / 1000)) : 0;
-  const next = known ? new Date(timestamp) : null;
-  const iso = next?.toISOString();
-  return <BodyShort size="small" className="muted scan-note" role="timer" aria-label="Time until the next scan"
-    title={runningNow ? "A new scan starts after the current run finishes" : undefined}>
-    Next scan in <strong>{remainingText(remaining)}</strong>
-    {next && remaining > 0 && <>{" · "}<time dateTime={iso} title={iso}>{next.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time></>}
-  </BodyShort>;
+  const remaining = scheduled ? Math.max(0, Math.ceil((next - now) / 1000)) : 0;
+  const units = [
+    ["Days", Math.floor(remaining / 86400)],
+    ["Hours", Math.floor(remaining / 3600) % 24],
+    ["Minutes", Math.floor(remaining / 60) % 60],
+    ["Seconds", remaining % 60],
+  ];
+  const note = loading && !loaded ? "Loading schedule"
+    : running ? "Starts after the current run finishes."
+    : !loaded ? "Schedule unavailable."
+    : !scheduled ? (status === "disabled" ? "Automatic scanning is off."
+      : status === "offline" ? "The scheduler is offline." : "Schedule unavailable.")
+    : remaining ? `Scheduled for ${new Date(next).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`
+    : "Due now.";
+  return <div className="cycle-timing">
+    <div className="scan-countdown" role="timer" aria-label="Time until next scan">
+      {units.map(([label, value]) => (label !== "Days" || value > 0) && (
+        <span className="countdown-unit" key={label}>
+          <span className="countdown-value">{label === "Days" ? value : String(value).padStart(2, "0")}</span>{" "}
+          <span className="countdown-label">{label}</span>
+        </span>
+      ))}
+    </div>
+    <BodyShort size="small" className="muted">{note}</BodyShort>
+  </div>;
 }
 
 function ScanSchedule({ cycle, running, loading, loaded, stale }) {
-  const status = cycle?.status;
-  const next = Number.isFinite(cycle?.next_run) ? cycle.next_run * 1000 : NaN;
-  const scheduled = Number.isFinite(new Date(next).getTime());
-  const queued = Array.isArray(cycle?.queue)
-    ? cycle.queue.filter(repo => typeof repo === "string" && !running.includes(repo))
-    : null;
-  const upcoming = queued?.slice(0, 5) || [];
-  const more = queued ? queued.length - upcoming.length : 0;
-  const message = status === "disabled" ? "Automatic scanning is off."
-    : status === "offline" ? "The scheduler is offline."
-    : queued === null ? "The queue is unavailable."
-    : status === "running" ? "No further public projects in this scan."
-    : status === "waiting" ? "No public projects are queued."
-    : "The queue is unavailable.";
-
   return <div className="scan-overview">
     <div className="scan-activity">
       <section>
@@ -73,13 +70,8 @@ function ScanSchedule({ cycle, running, loading, loaded, stale }) {
       </section>
     </div>
     <section className="scan-schedule">
-      <Heading level="2" size="medium">Coming up</Heading>
-      {upcoming.length ? <>
-        <ol className="scan-list scan-upcoming" aria-label="Projects coming up">{upcoming.map(repo => <li key={repo}>{repo}</li>)}</ol>
-        {more > 0 && <BodyShort size="small" className="muted">and {more} more</BodyShort>}
-      </> : <BodyShort className="muted">{loading ? <Working>Checking the queue</Working> : loaded ? message : "The queue is unavailable."}</BodyShort>}
-      {(scheduled || status === "running") && <NextScan timestamp={next} runningNow={status === "running"} />}
-      {status === "running" && upcoming.length > 0 && <BodyShort size="small" className="muted scan-note">These start as running projects finish.</BodyShort>}
+      <Heading level="2" size="medium">Next scan</Heading>
+      <NextScan cycle={cycle} loading={loading} loaded={loaded}/>
     </section>
   </div>;
 }

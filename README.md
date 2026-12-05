@@ -31,7 +31,7 @@ Use `t4p deploy --follow-logs` on the server, then try the dashboard action in a
 
 | View | Run manually | Address used by the service |
 | --- | --- | --- |
-| Public project status: project pool, running work, upcoming projects, and estimated spend | `t4p public-status --port 8767` | `http://127.0.0.1:8767/` |
+| Public project status: project pool, running work, scan order, and estimated spend | `t4p public-status --port 8767` | `http://127.0.0.1:8767/` |
 | Private admin dashboard and findings list | `t4p review` | `http://127.0.0.1:8766/` |
 | Private patch status and operator guide | `t4p dashboard --brand 'Security Desk'` | `http://127.0.0.1:8765/` |
 | Continuous scanner over the project pool | `t4p scan` | No listener; `tokens-4-patches-scan.service` |
