@@ -48,17 +48,37 @@ const COLORS = ["#1f6feb", "#0f766e", "#b45309", "#7c3aed", "#be123c", "#0369a1"
 export const formatUsd = amount => usd.format(amount);
 const formatTokens = value => compact.format(value || 0);
 const DAY = 86400;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+function isDateOnly(value) {
+  return typeof value === "string" && DATE_ONLY.test(value.trim());
+}
 
 function timestampDate(value) {
   if (value instanceof Date) return value;
   if (typeof value === "number") return new Date(value);
-  return new Date(String(value ?? ""));
+  const text = String(value ?? "").trim();
+  if (DATE_ONLY.test(text)) {
+    // Date-only fields such as a finding's created_at have no instant. Parse
+    // them as a local calendar date so midnight UTC does not become 01:00 in
+    // the operator's timezone.
+    const [year, month, day] = text.split("-").map(Number);
+    return new Date(year, month - 1, day);
+  }
+  return new Date(text);
 }
 
 /** Local, human-readable text and the matching ISO instant for a timestamp. */
 export function timestampText(value, options = {}) {
   const date = timestampDate(value);
   if (Number.isNaN(date.getTime())) return String(value ?? "");
+  if (isDateOnly(value)) {
+    return date.toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+  }
   if (options.compact) {
     // Same-year timestamps omit the year to keep table columns narrow; the
     // full ISO instant stays available in the title attribute.
@@ -81,9 +101,9 @@ export function Timestamp({ value, children, className = "", ...options }) {
   if (Number.isNaN(date.getTime())) {
     return <span className={className}>{children ?? String(value ?? "")}</span>;
   }
-  const iso = date.toISOString();
+  const iso = isDateOnly(value) ? value.trim() : date.toISOString();
   return <time className={`timestamp ${className}`.trim()} dateTime={iso} title={iso} style={{ fontVariantNumeric: "tabular-nums" }}>
-    {children ?? timestampText(date, options)}
+    {children ?? timestampText(value, options)}
   </time>;
 }
 
