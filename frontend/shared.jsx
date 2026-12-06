@@ -47,7 +47,6 @@ const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFra
 const COLORS = ["#1f6feb", "#0f766e", "#b45309", "#7c3aed", "#be123c", "#0369a1", "#4d7c0f", "#a21caf"];
 export const formatUsd = amount => usd.format(amount);
 const formatTokens = value => compact.format(value || 0);
-const DAY = 86400;
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
 function isDateOnly(value) {
@@ -68,31 +67,35 @@ function timestampDate(value) {
   return new Date(text);
 }
 
-/** Local, human-readable text and the matching ISO instant for a timestamp. */
+/** Local, human-readable text and the matching ISO instant for a timestamp.
+ *
+ * Short is the default: same-year values omit the year and include a local
+ * date and time, while date-only values stay date-only. Pass `full` for the
+ * longer localized date/time.
+ */
 export function timestampText(value, options = {}) {
   const date = timestampDate(value);
   if (Number.isNaN(date.getTime())) return String(value ?? "");
+  const sameYear = date.getFullYear() === new Date().getFullYear();
   if (isDateOnly(value)) {
     return date.toLocaleDateString(undefined, {
-      year: "numeric",
+      year: sameYear ? undefined : "numeric",
       month: "short",
       day: "numeric",
     });
   }
-  if (options.compact) {
-    // Same-year timestamps omit the year to keep table columns narrow; the
-    // full ISO instant stays available in the title attribute.
+  if (options.full) {
     return date.toLocaleString(undefined, {
-      year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
+      dateStyle: options.dateStyle || "medium",
+      timeStyle: options.timeStyle || "short",
     });
   }
   return date.toLocaleString(undefined, {
-    dateStyle: options.dateStyle || "medium",
-    timeStyle: options.timeStyle || "short",
+    year: sameYear ? undefined : "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
   });
 }
 
@@ -170,13 +173,7 @@ function UsageDialog({ close }) {
     }
     rows.push(...[...byTime.values()].sort((a, b) => a.ts - b.ts));
   }
-  const bucket = usage?.bucket_seconds || 3600;
-  const timeTick = value => {
-    const date = new Date(value * 1000);
-    return bucket < DAY
-      ? date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit" })
-      : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  };
+  const timeTick = value => timestampText(value * 1000);
   const valueTick = value => metric === "tokens" ? formatTokens(value) : `$${Number(value).toFixed(value < 0.1 ? 3 : 2)}`;
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <Dialog.Popup position="fullscreen" className="usage-dialog">

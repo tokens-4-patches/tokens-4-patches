@@ -238,7 +238,7 @@ function PatchJobs({ jobs = [] }) {
         </div>
         <div className="patch-job-meta">
           {job.url && <ExternalLink href={job.url}>Draft PR</ExternalLink>}
-          <Timestamp value={job.updated_at} compact/>
+          <Timestamp value={job.updated_at}/>
         </div>
       </li>)}
     </ul>
@@ -366,7 +366,7 @@ function Records({ data, busy, change, request, message }) {
     {id: 'state', header: 'Verdict', width: {defaultValue: 128, autoResizeOnce: true, resizeMin: 96, resizeMax: 160}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
     {id: 'review', header: 'Review', width: {defaultValue: 160, autoResizeOnce: true, resizeMin: 120, resizeMax: 200}, bodyCell: r => <StatusTag value={r.review} label={reviewNames[r.review] || r.review}/>},
     {id: 'created_at', header: 'Created', align: 'right', width: {defaultValue: 144, autoResizeOnce: true, resizeMin: 104, resizeMax: 184},
-      bodyCell: r => r.created_at ? <Timestamp value={r.created_at} compact/> : 'Unknown'},
+      bodyCell: r => r.created_at ? <Timestamp value={r.created_at}/> : 'Unknown'},
   ] : [
     {id: 'repo', header: 'Project', isRowHeader: true, width: {defaultValue: 280, grow: 1}, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
     {id: 'visibility', header: 'Public listing', width: {defaultValue: 190}, bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'

@@ -98,12 +98,6 @@ export function searchModels(entry, query) {
   return [...matches].sort((a, b) => a[1] - b[1] || a[0].length - b[0].length || a[0].localeCompare(b[0])).slice(0, QUERY_RESULTS).map(([id]) => id);
 }
 
-const relative = new Intl.RelativeTimeFormat(undefined, {numeric: 'auto'});
-function updated(fetchedAt) {
-  const hours = Math.round((Date.now() - Date.parse(fetchedAt)) / 3600e3);
-  return hours < 48 ? relative.format(-hours, 'hour') : relative.format(-Math.round(hours / 24), 'day');
-}
-
 /** Which providers have a key.  The scanner records this in the cache; no key reaches the browser. */
 export function ModelProviderStatus() {
   const {catalog} = useModelCatalog();
@@ -121,7 +115,7 @@ export function ModelCatalogStatus() {
   const parts = providers.flatMap(provider => {
     const entry = catalog.providers?.[provider.id];
     if (!entry) return [];
-    if (entry.models.length) return [<span key={provider.id}>{provider.label}: {entry.models.length.toLocaleString()} models, updated <Timestamp value={entry.fetched_at}>{updated(entry.fetched_at)}</Timestamp>{entry.error ? ' (refresh failed; retrying automatically)' : ''}</span>];
+    if (entry.models.length) return [<span key={provider.id}>{provider.label}: {entry.models.length.toLocaleString()} models, updated <Timestamp value={entry.fetched_at}/>{entry.error ? ' (refresh failed; retrying automatically)' : ''}</span>];
     if (entry.waiting_for_key) return [<span key={provider.id}>{provider.label}: no key, so its models are not listed</span>];
     if (entry.error) return [<span key={provider.id}>{provider.label}: {entry.error} You can still type a model ID.</span>];
     return [<span key={provider.id}>{provider.label}: waiting for the scanner service to load its models</span>];
