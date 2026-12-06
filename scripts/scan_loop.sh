@@ -11,6 +11,8 @@ POLL_SECONDS="${T4P_POLL_SECONDS:-10}"
 RETRY_SECONDS="${T4P_RETRY_SECONDS:-600}"
 # How often to refresh the provider model lists the private dashboard shows.
 CATALOG_SECONDS="${T4P_CATALOG_SECONDS:-600}"
+# The quota changes as work runs; the monitor API is cheap but not free.
+USAGE_SECONDS="${T4P_USAGE_SECONDS:-60}"
 
 STATE="$ROOT/state"
 SCHEDULE="$ROOT/config/schedule.json"
@@ -57,6 +59,13 @@ refresh_models() {
   # The module refreshes only what is due (about once a day per provider).
   python3 "$APP/scripts/model_catalog.py" --data-root "$ROOT" \
     || warn "could not refresh the model lists (continuing)"
+}
+
+refresh_usage() {
+  # The review service deliberately runs without provider keys, so cache the
+  # Z.AI Coding Plan quota here for the admin dashboard to read.
+  python3 "$APP/scripts/zai_usage.py" --data-root "$ROOT" >/dev/null \
+    || warn "could not refresh the Z.AI plan usage (continuing)"
 }
 
 submit_step() {
@@ -163,10 +172,15 @@ if load_cfg && [[ "$enabled" == true ]]; then
 fi
 
 last_models=0
+last_usage=0
 while (( stop == 0 )); do
   if (( CATALOG_SECONDS > 0 && $(date +%s) - last_models >= CATALOG_SECONDS )); then
     refresh_models
     last_models="$(date +%s)"
+  fi
+  if (( USAGE_SECONDS > 0 && $(date +%s) - last_usage >= USAGE_SECONDS )); then
+    refresh_usage
+    last_usage="$(date +%s)"
   fi
   if ! load_cfg; then
     sleep "$POLL_SECONDS" || true

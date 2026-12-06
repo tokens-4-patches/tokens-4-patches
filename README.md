@@ -64,6 +64,8 @@ New targets start private; **Public listing** shows a target on the public statu
 
 **Estimated total spend** opens a usage graph with one line per model, switchable between tokens and cost. OpenRouter rows use cost recorded by OpenCode; Z.AI Coding Plan usage is estimated from token counts. The graph endpoint exposes only model IDs, timestamps, token counts and estimated costs.
 
+**Z.AI Coding Plan** shows the subscription's 5-hour and weekly quota, the plan level and each window's reset time. The scanner service reads `GET https://api.z.ai/api/monitor/usage/quota/limit` with `ZAI_API_KEY` and saves the quota snapshot under `state/`; the review service only reads that cache, so the key never reaches the browser or the review process. The scanner refreshes the snapshot about once a minute.
+
 To set your own admin token, add `ADMIN_TOKEN='your chosen token'` to `${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env` (mode `0600`) and restart `tokens-4-patches-review.service`. A nonempty `ADMIN_TOKEN` in the service environment takes precedence; otherwise the generated `admin.token` in the same directory is used. For a tailnet-only proxy, route a separate HTTPS port to `127.0.0.1:8766` and set `T4P_REVIEW_HOST` to the exact external `hostname:port`.
 
 ## Scan repositories

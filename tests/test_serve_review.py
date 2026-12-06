@@ -272,6 +272,29 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertFalse(project['running'])
         self.assertEqual(project['run']['state'], 'interrupted')
 
+    def test_zai_usage_cache_is_read_without_the_api_key(self):
+        root = self.db.parent
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('owner/project\n')
+        cache = root / 'state/zai-usage.json'
+        cache.parent.mkdir()
+        cache.write_text(json.dumps({
+            'version': 1, 'source': 'live', 'updated_at': 1796599591,
+            'attempted_at': 1796599591, 'configured': True,
+            'plan': {'level': 'lite'},
+            'limits': {'five_hour': {
+                'name': 'five_hour', 'label': '5-hour quota', 'used': 165,
+                'total': 2000, 'remaining': 1834, 'percentage': 8.2,
+                'reset': 1796609113074}},
+        }))
+        headers = self.start_admin(root)
+        data = json.loads(self.request(route='/api/inventory', headers=headers)[2])
+        five = data['zai_usage']['limits']['five_hour']
+        self.assertEqual((five['used'], five['total'], five['percentage']), (165, 2000, 8.2))
+        self.assertEqual(data['zai_usage']['plan']['level'], 'lite')
+        self.assertEqual(data['zai_usage']['updated_at'], 1796599591)
+        self.assertNotIn('ZAI_API_KEY', json.dumps(data))
+
     def start_admin(self, root, token='test-key', **options):
         """Serve the private dashboard for ``root``; later requests go to it."""
         admin = make_server(self.db, port=0, data_root=root, token=token, **options)

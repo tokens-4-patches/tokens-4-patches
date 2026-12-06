@@ -31,6 +31,7 @@ import report_stages
 import scan_request
 import scan_resume
 import target_purge
+import zai_usage
 
 
 ASSETS = Path(__file__).resolve().parents[1] / 'review'
@@ -311,6 +312,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                             github_credential.worker_token(), data_root / 'state', refresh=False)
                     except (OSError, ValueError):
                         records['github_rate'] = {'source': 'unavailable', 'resources': {}}
+                    records['zai_usage'] = zai_usage.read_snapshot(data_root)
                     records['patch_jobs'] = patch_jobs(jobs)
                     payload = json.dumps(records).encode()
                 except (OSError, ValueError, sqlite3.Error):

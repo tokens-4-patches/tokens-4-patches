@@ -469,6 +469,36 @@ function GithubRateLimit({ data }) {
   </div>;
 }
 
+const planNames = {lite: 'Lite', pro: 'Pro', max: 'Max'};
+const planWindows = [['five_hour', '5-hour quota'], ['weekly', 'Weekly quota'], ['monthly_tools', 'Monthly tool calls']];
+
+function UsageWindow({ item }) {
+  const total = Number(item.total) || 0;
+  const used = Number.isFinite(item.used) ? item.used : Math.max(0, total - (Number(item.remaining) || 0));
+  const percent = Number.isFinite(item.percentage) ? item.percentage : total ? (used / total) * 100 : 0;
+  const tone = percent >= 90 ? 'danger' : percent >= 70 ? 'warning' : 'info';
+  return <div className="plan-usage-row">
+    <span className="plan-usage-label">{item.label}</span>
+    {total > 0 && <ProgressBar size="small" value={used} valueMax={total} data-color={tone} aria-label={`Z.AI ${item.label}`}/>}
+    <span className="plan-usage-detail">{percent.toFixed(0)}%{total > 0 ? ` · ${used.toLocaleString()} / ${total.toLocaleString()}` : ''}{item.reset ? <> · resets <Timestamp value={item.reset}/></> : null}</span>
+  </div>;
+}
+
+function ZaiUsage({ data }) {
+  const limits = data?.limits && typeof data.limits === 'object' ? data.limits : {};
+  const rows = planWindows.filter(([key]) => limits[key]);
+  if (!rows.length && !data?.error) return null;
+  const level = data.plan?.level;
+  const plan = level ? `${planNames[String(level).toLowerCase()] || level} plan` : 'Coding Plan';
+  return <Panel title="Z.AI Coding Plan" description="Quota from the Coding Plan monitor API. The scanner service refreshes it; the key never reaches this page.">
+    <div className="plan-usage">
+      <BodyShort size="small" className="muted">{plan}{data.updated_at ? <> · sampled <Timestamp value={data.updated_at * 1000}/></> : null}</BodyShort>
+      {rows.map(([key]) => <UsageWindow key={key} item={limits[key]}/>)}
+      {data.error && <BodyShort size="small" role="alert">{data.error}{data.source === 'live' ? ' Showing the last successful sample.' : ''}</BodyShort>}
+    </div>
+  </Panel>;
+}
+
 function GithubSettings({ saved, preview, change, busy }) {
   const [value, setValue] = useState('');
   async function save(event) {
@@ -528,7 +558,7 @@ function Desk() {
       action={data && <div className="table-actions"><Button variant="secondary" loading={busy} onClick={() => refresh()}>Refresh</Button><Button variant="tertiary" disabled={busy} onClick={lock}>Lock</Button></div>}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <PatchJobs jobs={data.patch_jobs}/>}{!findingsPage && <Accordion className="settings-accordion">
+      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <PatchJobs jobs={data.patch_jobs}/>}{!findingsPage && <ZaiUsage data={data.zai_usage}/>}{!findingsPage && <Accordion className="settings-accordion">
         <Accordion.Item>
           <Accordion.Header>Settings</Accordion.Header>
           <Accordion.Content>
