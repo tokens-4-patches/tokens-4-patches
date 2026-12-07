@@ -46,7 +46,12 @@ def as_int(value, default, low, high, strict):
 
 
 def phases(value, strict):
-    """Return the saved selection in the caller's order, without duplicates."""
+    """Return the selection in ascending phase order, without duplicates.
+
+    CodeCome's phases build on each other, so a selection such as "1 3 4 5 6 2"
+    must not be run in that order. Sorting here also keeps a phase that was
+    unchecked and checked again from moving to the end of the saved list.
+    """
     parts = ([str(item).strip() for item in value] if isinstance(value, (list, tuple))
              else str(value or '').replace(',', ' ').split())
     parts = [part for part in parts if part]
@@ -59,7 +64,7 @@ def phases(value, strict):
             if strict:
                 raise ValueError(f'invalid phase {part!r}; expected 1..6')
             return DEFAULTS['phases']
-    return ' '.join(dict.fromkeys(parts))
+    return ' '.join(sorted(dict.fromkeys(parts), key=int))
 
 
 def normalize(data, strict=False):

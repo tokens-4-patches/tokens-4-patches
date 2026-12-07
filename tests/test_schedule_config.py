@@ -18,7 +18,7 @@ class ScheduleConfigTest(unittest.TestCase):
         self.assertTrue(DEFAULTS['advisory_dry_run'])
         self.assertEqual(normalize(None), DEFAULTS)
         relaxed = normalize({'phases': '5,1 1', 'enabled': 'yes', 'interval_minutes': '45'})
-        self.assertEqual(relaxed, {**DEFAULTS, 'phases': '5 1', 'enabled': True, 'interval_minutes': 45})
+        self.assertEqual(relaxed, {**DEFAULTS, 'phases': '1 5', 'enabled': True, 'interval_minutes': 45})
 
     def test_invalid_values_fall_back_when_read_and_are_rejected_when_saved(self):
         relaxed = normalize({'phases': '1 7', 'jobs': 99, 'advisory_mode': 'other', 'interval_minutes': True})
@@ -33,7 +33,7 @@ class ScheduleConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'config/schedule.json'
             saved = save(path, {'enabled': 'true', 'phases': ['4', '3', '3'], 'submit_advisories': True})
-            self.assertEqual((saved['enabled'], saved['phases'], saved['advisory_dry_run']), (True, '4 3', True))
+            self.assertEqual((saved['enabled'], saved['phases'], saved['advisory_dry_run']), (True, '3 4', True))
             self.assertEqual(json.loads(path.read_text()), saved)
             self.assertEqual(load(path), saved)
             with self.assertRaises(ValueError):
@@ -42,7 +42,7 @@ class ScheduleConfigTest(unittest.TestCase):
             output = shlex.split(subprocess.run([sys.executable, str(SCRIPTS / 'schedule_config.py'), '--config', str(path), 'sh'],
                                                capture_output=True, text=True, check=True).stdout)
             self.assertIn('enabled=true', output)
-            self.assertIn('phases=4 3', output)
+            self.assertIn('phases=3 4', output)
             self.assertIn('advisory_dry_run=true', output)
             self.assertIn('interval_minutes=360', output)
 

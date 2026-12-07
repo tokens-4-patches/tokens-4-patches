@@ -28,10 +28,8 @@ def document(path):
 
 
 def selection(value):
-    parts = [str(p).strip() for p in value] if isinstance(value, list) else str(value).replace(',', ' ').split()
-    if not parts or any(p not in PHASES for p in parts):
-        raise ValueError('Invalid saved phase selection')
-    return list(dict.fromkeys(parts))
+    """Return a canonical ascending selection, the same way the scanner reads it."""
+    return schedule_config.phases(value, True).split()
 
 
 def models(values):
@@ -173,9 +171,10 @@ def set_setting(config, repo, field, value):
             stage, _, enabled = phase
             base = selection(document(schedule_path).get('phases', DEFAULT_PHASES))
             current = selection(section['phases']) if section.get('phases') is not None else base
-            phases = [p for p in current if p != stage or enabled]
-            if enabled and stage not in phases:
+            phases = [p for p in current if p != stage]
+            if enabled:
                 phases.append(stage)
+            phases = selection(phases)   # Re-enabling a phase inserts it in order.
             if not phases:
                 raise ValueError('At least one saved phase is required')
             if phases != current:

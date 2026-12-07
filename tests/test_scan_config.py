@@ -14,7 +14,7 @@ class ScanConfigTest(unittest.TestCase):
     def test_resolve_merges_models_and_applies_the_target_selection(self):
         # A bare slug is an OpenRouter model; a saved model is always provider-qualified.
         data = {'global_phase_models': {'2': 'vendor/global', '4': 'zai-coding-plan/glm-5.4'},
-                'targets': {'acme/web': {'phases': '1 3', 'phase_models': {'2': 'vendor/target', '5': 'openrouter/vendor/x',
+                'targets': {'acme/web': {'phases': '3 1', 'phase_models': {'2': 'vendor/target', '5': 'openrouter/vendor/x',
                                                                            '6': 'openrouter/vendor/report:free'},
                                          'exclude_from_auto_submit': True}}}
         resolved = scan_config.resolve(data, 'acme/web', '1 2 3 4')

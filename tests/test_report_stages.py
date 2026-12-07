@@ -24,7 +24,7 @@ class ReportStagesTest(unittest.TestCase):
         set_setting(self.config, None, 'report_model', 'vendor/report')
         set_setting(self.config, None, 'phase_model', {'phase': '3', 'model': 'zai-coding-plan/glm-5.4'})
         view = profile(self.config)
-        self.assertEqual(view['phases'], ['3', '1', '6'])
+        self.assertEqual(view['phases'], ['1', '3', '6'])
         self.assertEqual(view['models'], {'3': ['zai-coding-plan/glm-5.4'], '6': ['openrouter/vendor/report']})
         self.assertEqual((view['base'], view['base_saved']), ('openrouter/vendor/base', 'openrouter/vendor/base'))   # the older file
         self.assertEqual(view['base_models'], ['openrouter/vendor/base'])
@@ -42,7 +42,7 @@ class ReportStagesTest(unittest.TestCase):
         for field, value in [('report_model','vendor/report'), ('report_enabled',True), ('submit_advisories',False)]:
             set_setting(self.config, repo, field, value)
         target = profile(self.config)['targets'][repo]
-        self.assertEqual(target['phases'], ['3', '1', '6'])
+        self.assertEqual(target['phases'], ['1', '3', '6'])
         self.assertTrue(target['excluded'])
         set_setting(self.config, repo, 'inherit_reporting', True)
         target = profile(self.config)['targets'][repo]
@@ -78,6 +78,22 @@ class ReportStagesTest(unittest.TestCase):
         view = profile(self.config)
         self.assertEqual((view['phases'], view['targets'][repo]['phases']), (['4'], ['3', '4', '5']))
         self.assertEqual(json.loads((self.config / 'scan-overrides.json').read_text())['global_phase_models'], {'2': ['openrouter/vendor/auditor']})
+
+    def test_phase_selections_are_always_sorted(self):
+        # A selection saved by the old append behavior is read in phase order.
+        self.schedule.write_text(json.dumps({'phases': '1 3 4 5 6 2'}))
+        self.assertEqual(profile(self.config)['phases'], ['1', '2', '3', '4', '5', '6'])
+        # Unchecking and checking a phase again must not move it to the end.
+        set_setting(self.config, None, 'phase_enabled', {'phase': '2', 'enabled': False})
+        set_setting(self.config, None, 'phase_enabled', {'phase': '2', 'enabled': True})
+        self.assertEqual(profile(self.config)['phases'], ['1', '2', '3', '4', '5', '6'])
+        self.assertEqual(json.loads(self.schedule.read_text())['phases'], '1 2 3 4 5 6')
+        for enabled in (False, True):
+            set_setting(self.config, 'sample/repo', 'phase_enabled', {'phase': '2', 'enabled': enabled})
+        target = profile(self.config)['targets']['sample/repo']
+        self.assertEqual(target['phases'], ['1', '2', '3', '4', '5', '6'])
+        saved = json.loads((self.config / 'scan-overrides.json').read_text())
+        self.assertEqual(saved['targets']['sample/repo']['phases'], '1 2 3 4 5 6')
 
     def test_a_phase_model_can_be_an_ordered_chain(self):
         set_setting(self.config, None, 'phase_model', {'phase': '2', 'models': ['vendor/one', 'zai-coding-plan/glm-5.4']})
