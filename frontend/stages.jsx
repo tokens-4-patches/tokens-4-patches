@@ -28,10 +28,12 @@ function Scanner({ profile, busy, save }) {
       <Button size="small" disabled={busy} onClick={toggle}>{run.enabled ? 'Pause scanner' : 'Enable scanner'}</Button>
       <Select size="small" label="Cycle interval" value={run.interval_minutes} disabled={busy} onChange={e => save('interval_minutes', Number(e.target.value))}>
         {options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select>
+      <Select size="small" label="Targets at once" value={run.jobs || 1} disabled={busy} onChange={e => save('jobs', Number(e.target.value))}>
+        {Array.from({length: 8}, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</Select>
     </div>
     <BodyShort size="small" role="status">{offline ? 'The scanner service is not running on this host. Start it with: systemctl --user start tokens-4-patches-scan.service'
-      : run.enabled ? 'Scanner enabled. A cycle starts when the interval has elapsed since the last one, so enabling it can start one now.'
-      : 'Scanner paused. No cycle runs until you enable it.'}</BodyShort>
+      : run.enabled ? `Scanner enabled. A cycle takes up to ${run.jobs || 1} target${(run.jobs || 1) === 1 ? '' : 's'} from the queue at once and starts when the interval has elapsed since the last one, so enabling it can start one now.`
+      : 'Scanner paused. No cycle runs until you enable it. Targets at once sets how many queued targets a cycle runs in parallel.'}</BodyShort>
     {!profile.docker && <BodyShort size="small" role="alert">Docker is not reachable from the service session. On the host, run: sudo bash bootstrap/docker_access.sh</BodyShort>}
   </section>;
 }

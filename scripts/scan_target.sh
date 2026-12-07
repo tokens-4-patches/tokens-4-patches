@@ -38,6 +38,44 @@ lock="$work/.lock"
 exec 9>"$lock"
 flock -n 9 || die "another run is already active for $slug (lock: $lock)"
 
+# Docker Compose uses the project name for container, network and volume
+# ownership. Give every target its own project so a second run cannot tear
+# down or recreate the first one's sandbox. A new sandbox also gets a free
+# host port; an existing sandbox keeps the port its own scripts use.
+PROMPT_EXTRA_BASE="${PROMPT_EXTRA:-}"
+sandbox_port_lock=0
+lock_sandbox_port() {
+  local port="${T4P_SANDBOX_LOCK_PORT:-0}"
+  [[ "$port" != 0 && "$port" != "$sandbox_port_lock" ]] || return 0
+  if (( sandbox_port_lock != 0 )); then exec 8>&-; fi
+  mkdir -p "$ROOT/state"
+  sandbox_port_lock="$port"
+  exec 8>"$ROOT/state/sandbox-port-$port.lock"
+  if ! flock -n 8; then
+    log "waiting for sandbox host port $port to be free"
+    flock 8
+  fi
+}
+sandbox_isolation() {
+  local values
+  values="$(python3 "$APP/scripts/sandbox_isolation.py" --work "$work" --repo "$slug" shell ${1:+--new-run})" \
+    || die "could not isolate the Docker sandbox for $slug"
+  eval "$values"
+  export COMPOSE_PROJECT_NAME="$T4P_SANDBOX_PROJECT"
+  export T4P_SANDBOX_PROJECT T4P_SANDBOX_APP_PORT T4P_SANDBOX_LOCK_PORT
+  if [[ "$T4P_SANDBOX_MODE" == generated ]]; then
+    export APP_PORT="$T4P_SANDBOX_APP_PORT"
+    local note="Sandbox isolation: keep Docker Compose project $T4P_SANDBOX_PROJECT and APP_PORT=$T4P_SANDBOX_APP_PORT. Use that port for both the published host port and the application container port, and do not publish any other host port."
+    PROMPT_EXTRA="${PROMPT_EXTRA_BASE:+$PROMPT_EXTRA_BASE$'\n'}$note"
+  else
+    unset APP_PORT
+    PROMPT_EXTRA="$PROMPT_EXTRA_BASE"
+  fi
+  if [[ -n "${PROMPT_EXTRA:-}" ]]; then export PROMPT_EXTRA; else unset PROMPT_EXTRA; fi
+  lock_sandbox_port
+}
+sandbox_isolation --new-run
+
 clone_dir="$(ensure_target_clone "$slug")"
 ensure_codecome
 snapshot_src "$clone_dir" "$work"
@@ -75,6 +113,10 @@ require_docker
 attempted=1
 
 for p in $phases; do
+  # Phase 1 may have created or regenerated the sandbox. Adopt its port if it
+  # made a self-consistent choice, and repair the project name after any
+  # regeneration before the next phase starts.
+  sandbox_isolation
   # Saved phase models are already entrypoint-qualified, in priority order.
   read -r -a chain <<< "${phase_models[$p]:-}"
   if (( ${#chain[@]} == 0 )); then

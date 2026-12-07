@@ -111,13 +111,19 @@ fi
 safe_name() { printf '%s' "$1" | tr '/.' '--'; }
 
 ensure_codecome() {
-  if [[ -d "$CODECOME_DIR/.git" ]]; then
-    git -C "$CODECOME_DIR" fetch --quiet --depth 1 origin HEAD
-    git -C "$CODECOME_DIR" reset --quiet --hard FETCH_HEAD
-  else
-    log "cloning CodeCome -> $CODECOME_DIR"
-    git clone --quiet --depth 1 "$CODECOME_URL" "$CODECOME_DIR"
-  fi
+  # Parallel runs share one CodeCome checkout. Serialize the fetch/reset so a
+  # second run cannot move the tree while the first is copying it.
+  mkdir -p "$ROOT/state"
+  (
+    flock -x 9
+    if [[ -d "$CODECOME_DIR/.git" ]]; then
+      git -C "$CODECOME_DIR" fetch --quiet --depth 1 origin HEAD
+      git -C "$CODECOME_DIR" reset --quiet --hard FETCH_HEAD
+    else
+      log "cloning CodeCome -> $CODECOME_DIR"
+      git clone --quiet --depth 1 "$CODECOME_URL" "$CODECOME_DIR"
+    fi
+  ) 9>"$ROOT/state/codecome.lock"
 }
 
 remote_for() { printf '%s/%s.git' "$GITHUB_URL" "$1"; }
@@ -192,9 +198,18 @@ copy_harness() {
     --exclude 'src' --exclude 'sandbox' --exclude 'itemdb' \
     --exclude '__pycache__' --exclude '.lock' --exclude '.lock.d' \
     --exclude 'meta.json' --exclude 'events.jsonl' \
+    --exclude 'sandbox-isolation.json' \
     --exclude '.tools' --exclude '.pnpm-store' \
     --exclude '.cache' --exclude '.pytest_cache' \
     "$CODECOME_DIR/" "$work/"
+
+  # New sandboxes must use this run's allocated port even when the agent does
+  # not pass --var APP_PORT explicitly. The patch is skipped when the upstream
+  # helper has changed in a way that no longer has the expected line.
+  if [[ -f "$work/tools/sandbox-bootstrap.py" ]]; then
+    python3 "$APP/scripts/sandbox_bootstrap_patch.py" "$work/tools/sandbox-bootstrap.py" >/dev/null \
+      || warn "could not make sandbox bootstrap use the run's isolated port"
+  fi
 
   # Share one managed CodeQL install across workspaces instead of downloading
   # the bundle into every repo workspace.
@@ -285,7 +300,7 @@ run_phase() {
   log "phase $phase -> make $target"
   emit_event "$work" "$phase" "running" 0
   local rc=0
-  ( cd "$work" && CODECOME_MODEL="$CODECOME_MODEL" make "$target" ) 9>&- || rc=$?
+  ( cd "$work" && CODECOME_MODEL="$CODECOME_MODEL" make "$target" ) 9>&- 8>&- || rc=$?
   if [[ "$rc" -eq 0 ]]; then
     emit_event "$work" "$phase" "done" 0
   else

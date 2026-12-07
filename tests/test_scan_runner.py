@@ -12,6 +12,9 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 MAKE = '''#!/bin/sh
 set -e
 printf '%s\\t%s\\n' "${CODECOME_MODEL:-}" "$*" >> "$MAKE_LOG"
+if [ -n "${SANDBOX_LOG:-}" ]; then
+  printf '%s\\t%s\\n' "${COMPOSE_PROJECT_NAME:-}" "${APP_PORT:-}" >> "$SANDBOX_LOG"
+fi
 for target in "$@"; do
   if [ "$target" = init ]; then
     mkdir -p .venv/bin .tools/codeql/linux64/current
@@ -115,6 +118,37 @@ class ScanRunnerTest(unittest.TestCase):
         self.assertIn('no phase was run', result.stderr)
         self.assertIn('"state":"running"', (work / 'events.jsonl').read_text())
         self.assertTrue((self.root / 'state/opencode-configs').is_dir())
+
+    def test_a_fresh_workspace_gets_an_isolated_project_and_port(self):
+        sandbox_log = self.home / 'sandbox.log'
+        result = self.run_script('scan_target.sh', 'acme/web', '1',
+                                 T4P_SANDBOX_PORT='25010', SANDBOX_LOG=str(sandbox_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = [line.split('\t') for line in sandbox_log.read_text().splitlines()]
+        self.assertTrue(lines)
+        self.assertEqual({line[0] for line in lines}, {'codecome-acme-web'})
+        self.assertEqual({line[1] for line in lines}, {'25010'})
+        state = json.loads((self.root / 'runs/acme-web/sandbox-isolation.json').read_text())
+        self.assertEqual((state['mode'], state['port'], state['project']),
+                         ('generated', 25010, 'codecome-acme-web'))
+        self.assertFalse((self.root / 'runs/acme-web/sandbox/.env').exists())
+
+    def test_an_existing_sandbox_keeps_its_port_and_gets_an_isolated_project(self):
+        work = self.root / 'runs/acme-web'
+        (work / 'sandbox').mkdir(parents=True)
+        compose = work / 'sandbox/docker-compose.yml'
+        compose.write_text('services:\n  app:\n    image: fixture\n    ports:\n      - "3000:3000"\n')
+        sandbox_log = self.home / 'sandbox.log'
+        result = self.run_script('scan_target.sh', 'acme/web', '1', '--prepare-only',
+                                 SANDBOX_LOG=str(sandbox_log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sandbox_log.read_text().splitlines(), ['codecome-acme-web\t'])
+        self.assertEqual(compose.read_text(),
+                         'services:\n  app:\n    image: fixture\n    ports:\n      - "3000:3000"\n')
+        self.assertEqual((work / 'sandbox/.env').read_text().splitlines(),
+                         ['COMPOSE_PROJECT_NAME=codecome-acme-web'])
+        state = json.loads((work / 'sandbox-isolation.json').read_text())
+        self.assertEqual((state['mode'], state['port']), ('existing', 3000))
 
     def test_root_owned_snapshot_is_cleared_through_the_compose_service(self):
         work = self.root / 'runs/acme-web'
@@ -375,7 +409,7 @@ with open(os.environ["CATALOG_LOG"], "a") as log:
         self.wait_for(lambda: run_log.exists() and run_log.read_text().splitlines())
         self.assertEqual(run_log.read_text().splitlines(), ['1|owner/project|1 2 3 4'])
         self.assertFalse((requests / 'owner%2Fproject').exists())
-        self.assertEqual(json.loads((self.root / 'state/cycle-queue.json').read_text()), ['owner/project'])
+        self.wait_for(lambda: json.loads((self.root / 'state/cycle-queue.json').read_text()) == [])
         (requests / 'gone%2Fproject').write_text('gone/project\n')
         self.wait_for(lambda: not (requests / 'gone%2Fproject').exists())
         process.terminate()
@@ -384,6 +418,36 @@ with open(os.environ["CATALOG_LOG"], "a") as log:
         self.assertIn('scanner loop stopped', output)
         self.assertEqual(run_log.read_text().splitlines(), ['1|owner/project|1 2 3 4'])
 
+
+    def test_scheduler_takes_parallel_targets_from_the_manual_queue(self):
+        app = self.home / 'app'
+        shutil.copytree(SCRIPTS, app / 'scripts')
+        run_log = self.home / 'target.log'
+        release = self.home / 'release'
+        (app / 'scripts/scan_target.sh').write_text(
+            '#!/bin/sh\n'
+            'printf \'%s\\n\' "$1" >> "$RUN_LOG"\n'
+            'while [ ! -f "$RELEASE" ]; do sleep 0.1; done\n')
+        (self.root / 'config/repos.txt').write_text('owner/project\nother/project\n')
+        (self.root / 'config/schedule.json').write_text(json.dumps({'enabled': False, 'jobs': 2}))
+        requests = self.root / 'state/run-now'
+        requests.mkdir(parents=True)
+        (requests / 'owner%2Fproject').write_text('owner/project\n')
+        (requests / 'other%2Fproject').write_text('other/project\n')
+        process = subprocess.Popen(['bash', str(app / 'scripts/scan_loop.sh')], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True,
+                                   env=self.env(T4P_POLL_SECONDS='1', T4P_CATALOG_SECONDS='0',
+                                                RUN_LOG=str(run_log), RELEASE=str(release)))
+        self.addCleanup(process.kill)
+        self.wait_for(lambda: run_log.exists() and len(run_log.read_text().splitlines()) == 2)
+        self.assertEqual(sorted(run_log.read_text().splitlines()), ['other/project', 'owner/project'])
+        release.touch()
+        self.wait_for(lambda: json.loads((self.root / 'state/cycle-queue.json').read_text()) == [])
+        self.assertFalse((requests / 'owner%2Fproject').exists())
+        self.assertFalse((requests / 'other%2Fproject').exists())
+        process.terminate()
+        output = process.communicate(timeout=20)[0]
+        self.assertEqual(process.returncode, 0, output)
 
     def test_scheduler_resumes_an_interrupted_run_on_startup(self):
         app = self.home / 'app'

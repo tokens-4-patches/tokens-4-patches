@@ -203,13 +203,15 @@ class FindingsReviewTest(unittest.TestCase):
             return self.request('POST', path, headers, json.dumps(body))[0]
         self.assertEqual(inventory()['stages']['service'], 'unavailable')
         self.assertIn('docker', inventory()['stages'])
-        self.assertEqual(inventory()['stages']['run'], {'enabled': False, 'interval_minutes': 360})
+        self.assertEqual(inventory()['stages']['run'], {'enabled': False, 'interval_minutes': 360, 'jobs': 1})
         self.assertEqual(post('/api/report-stages', repo=None, field='phase_enabled', value={'phase': '5', 'enabled': True}), 200)
         self.assertEqual(inventory()['stages']['phases'], ['1', '2', '3', '4', '5'])
         self.assertEqual(post('/api/report-stages', repo=None, field='phase_enabled', value={'phase': '5', 'enabled': 'maybe'}), 409)
         self.assertEqual(post('/api/report-stages', repo=None, field='enabled', value=True), 200)
         self.assertEqual(post('/api/report-stages', repo=None, field='interval_minutes', value=1440), 200)
-        self.assertEqual(inventory()['stages']['run'], {'enabled': True, 'interval_minutes': 1440})
+        self.assertEqual(post('/api/report-stages', repo=None, field='jobs', value=3), 200)
+        self.assertEqual(inventory()['stages']['run'], {'enabled': True, 'interval_minutes': 1440, 'jobs': 3})
+        self.assertEqual(post('/api/report-stages', repo=None, field='jobs', value=9), 409)
         self.assertEqual(post('/api/report-stages', repo='owner/project', field='phase_model', value={'phase': '2', 'model': 'vendor/x'}), 200)
         self.assertEqual(inventory()['stages']['targets']['owner/project']['models'], {'2': ['openrouter/vendor/x']})
         config = root / 'config/repos.txt'

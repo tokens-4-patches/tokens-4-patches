@@ -16,7 +16,7 @@ function Working({ children }) {
   return <span className="working"><span className="spinner" aria-hidden="true" />{children}</span>;
 }
 
-function NextScan({ cycle, loading, loaded }) {
+function NextScan({ cycle, loading, loaded, active }) {
   const status = cycle?.status;
   const running = status === "running";
   const next = !running && status === "waiting" && Number.isFinite(cycle.next_run) ? cycle.next_run * 1000 : NaN;
@@ -41,10 +41,11 @@ function NextScan({ cycle, loading, loaded }) {
     ["Seconds", remaining % 60],
   ];
   const note = loading && !loaded ? "Loading schedule"
-    : running ? "Starts after the current scan finishes."
+    : status === "disabled" ? (active ? "Automatic scanning is off. The current manual run continues."
+      : "Automatic scanning is off.")
+    : running || active ? "Starts after the current scan finishes."
     : !loaded ? "Schedule unavailable."
-    : !scheduled ? (status === "disabled" ? "Automatic scanning is off."
-      : status === "offline" ? "The scheduler is offline." : "Schedule unavailable.")
+    : !scheduled ? (status === "offline" ? "The scheduler is offline." : "Schedule unavailable.")
     : remaining ? <>Scheduled for <Timestamp value={next}/></>
     : "Due now.";
   return <div className="cycle-timing">
@@ -71,7 +72,7 @@ function ScanSchedule({ cycle, running, loading, loaded, stale }) {
     </div>
     <section className="scan-schedule">
       <Heading level="2" size="medium">Next scan</Heading>
-      <NextScan cycle={cycle} loading={loading} loaded={loaded}/>
+      <NextScan cycle={cycle} loading={loading} loaded={loaded} active={running.length > 0}/>
     </section>
   </div>;
 }
@@ -104,17 +105,24 @@ function StatusPage() {
   if (spendAvailable) for (const entry of data.spend_usd) if (entry && typeof entry.repo === "string" && typeof entry.estimated_usd === "number" && Number.isFinite(entry.estimated_usd)) costs.set(entry.repo, entry.estimated_usd);
   const filter = query.trim().toLowerCase();
   const queue = data?.cycle?.queue;
+  const runningSet = new Set(running);
   const positions = new Map();
   if (Array.isArray(queue)) {
-    queue.filter(repo => pool.has(repo)).forEach((repo, index) => {
-      if (!positions.has(repo)) positions.set(repo, []);
-      positions.get(repo).push(index + 1);
+    let next = runningSet.size;
+    queue.filter(repo => pool.has(repo) && !runningSet.has(repo)).forEach(repo => {
+      if (!positions.has(repo)) positions.set(repo, ++next);
     });
   }
-  const noPosition = Array.isArray(queue) || data?.cycle?.status === "disabled" ? "Not queued" : "Unavailable";
+  const disabled = data?.cycle?.status === "disabled";
+  const rank = repo => runningSet.has(repo) ? 0 : positions.has(repo) ? positions.get(repo) : Number.POSITIVE_INFINITY;
+  const order = repo => {
+    if (runningSet.has(repo)) return "Running";
+    if (positions.has(repo)) return `#${positions.get(repo)}`;
+    if (!Array.isArray(queue)) return disabled ? "Not queued" : "Unavailable";
+    return disabled ? "Not queued" : "Next cycle";
+  };
   const rows = [...pool].filter(repo => repo.toLowerCase().includes(filter))
-    .map(repo => ({ repo, cost: costs.get(repo), spendAvailable, position: positions.get(repo)?.[0],
-      order: positions.get(repo)?.join(", ") ?? noPosition }));
+    .map(repo => ({ repo, cost: costs.get(repo), spendAvailable, position: rank(repo), order: order(repo) }));
   rows.sort((a, b) => compareGridRows(a, b, sortOrder, item => item, projectKey));
   const total = data && "total_spend_usd" in data ? data.total_spend_usd
     : spendAvailable ? [...costs.values()].reduce((sum, cost) => sum + cost, 0) : null;

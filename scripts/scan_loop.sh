@@ -110,7 +110,8 @@ run_requested() {
   [[ -d "$REQUESTS" ]] || return 0
   find "$REQUESTS" -maxdepth 1 -type f -mmin +60 -delete 2>/dev/null || true
   mkdir -p "$RUNS_DIR"
-  local marker slug rc current_repos request_phases resume
+  local marker slug current_repos request_phases resume
+  local -a batch_slugs=() batch_phases=() batch_resume=()
   for marker in "$REQUESTS"/*; do
     [[ -f "$marker" ]] || continue
     slug="$(head -n 1 -- "$marker" 2>/dev/null || true)"
@@ -131,22 +132,48 @@ run_requested() {
       warn "skipping manual run of $slug: invalid phases"
       continue
     fi
-    if [[ -n "$request_phases" && "$resume" == 1 ]]; then
-      log "resuming interrupted run of $slug (phases '$request_phases')"
-    else
-      log "manual run requested from the dashboard: $slug (phases '$phases')"
-    fi
-    python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$slug" > "$STATE/cycle-queue.json.tmp" \
-      && mv -f "$STATE/cycle-queue.json.tmp" "$STATE/cycle-queue.json"
-    write_state running 0
-    rc=0
-    if [[ -n "$request_phases" ]]; then
-      T4P_USE_TARGET_PHASES=0 bash "$APP/scripts/scan_target.sh" "$slug" "$request_phases" >>"$RUNS_DIR/runner.log" 2>&1 || rc=$?
-    else
-      T4P_USE_TARGET_PHASES=1 bash "$APP/scripts/scan_target.sh" "$slug" "$phases" >>"$RUNS_DIR/runner.log" 2>&1 || rc=$?
-    fi
-    log "manual run of $slug finished (exit $rc)"
+    batch_slugs+=("$slug")
+    batch_phases+=("$request_phases")
+    batch_resume+=("$resume")
   done
+
+  local total=${#batch_slugs[@]} batch="${jobs:-1}" index j pid rc
+  (( total > 0 )) || return 0
+  local -a pids=() pid_slugs=()
+  for (( index=0; index<total; index+=batch )); do
+    pids=()
+    pid_slugs=()
+    for (( j=index; j<index+batch && j<total; j++ )); do
+      slug="${batch_slugs[$j]}"
+      request_phases="${batch_phases[$j]}"
+      resume="${batch_resume[$j]}"
+      if [[ -n "$request_phases" && "$resume" == 1 ]]; then
+        log "resuming interrupted run of $slug (phases '$request_phases')"
+      else
+        log "manual run requested from the dashboard: $slug (phases '$phases')"
+      fi
+      python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "${batch_slugs[@]:$j}" \
+        > "$STATE/cycle-queue.json.tmp" \
+        && mv -f "$STATE/cycle-queue.json.tmp" "$STATE/cycle-queue.json"
+      write_state running 0
+      if [[ -n "$request_phases" ]]; then
+        T4P_USE_TARGET_PHASES=0 bash "$APP/scripts/scan_target.sh" "$slug" "$request_phases" \
+          >>"$RUNS_DIR/runner.log" 2>&1 &
+      else
+        T4P_USE_TARGET_PHASES=1 bash "$APP/scripts/scan_target.sh" "$slug" "$phases" \
+          >>"$RUNS_DIR/runner.log" 2>&1 &
+      fi
+      pids+=("$!")
+      pid_slugs+=("$slug")
+    done
+    for j in "${!pids[@]}"; do
+      rc=0
+      wait "${pids[$j]}" || rc=$?
+      log "manual run of ${pid_slugs[$j]} finished (exit $rc)"
+    done
+  done
+  printf '[]\n' > "$STATE/cycle-queue.json.tmp" \
+    && mv -f "$STATE/cycle-queue.json.tmp" "$STATE/cycle-queue.json"
 }
 
 # Pick up where the last loop left off across service restarts.
@@ -176,13 +203,14 @@ fi
 last_models=0
 last_usage=0
 while (( stop == 0 )); do
-  if (( CATALOG_SECONDS > 0 && $(date +%s) - last_models >= CATALOG_SECONDS )); then
+  now_ns="$(date +%s%N)"
+  if (( CATALOG_SECONDS > 0 && now_ns - last_models >= CATALOG_SECONDS * 1000000000 )); then
     refresh_models
-    last_models="$(date +%s)"
+    last_models="$(date +%s%N)"
   fi
-  if (( USAGE_SECONDS > 0 && $(date +%s) - last_usage >= USAGE_SECONDS )); then
+  if (( USAGE_SECONDS > 0 && now_ns - last_usage >= USAGE_SECONDS * 1000000000 )); then
     refresh_usage
-    last_usage="$(date +%s)"
+    last_usage="$(date +%s%N)"
   fi
   if ! load_cfg; then
     sleep "$POLL_SECONDS" || true

@@ -124,7 +124,8 @@ class ReportStagesTest(unittest.TestCase):
                    ('phase_enabled', {'phase': '1', 'selected': True}), ('phase_model', {'phase': '1', 'model': 'bad model'}),
                    ('phase_model', {'phase': '1', 'model': 'just-a-model'}), ('phase_model', {'phase': '1', 'model': 'unknown/vendor/model'}),
                    ('phase_model', {'phase': '7', 'model': 'vendor/x'}), ('phase_model', {'phase': '1', 'model': 4}),
-                   ('enabled', 'yes'), ('interval_minutes', 4), ('interval_minutes', True), ('jobs', 4), ('inherit_reporting', True))
+                   ('enabled', 'yes'), ('interval_minutes', 4), ('interval_minutes', True),
+                   ('jobs', 0), ('jobs', 9), ('jobs', True), ('inherit_reporting', True))
         for field, value in invalid:
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 set_setting(self.config, None, field, value)
@@ -137,7 +138,8 @@ class ReportStagesTest(unittest.TestCase):
     def test_scheduler_settings_and_a_schedule_the_runner_rejects(self):
         set_setting(self.config, None, 'enabled', True)
         set_setting(self.config, None, 'interval_minutes', 1440)
-        self.assertEqual(profile(self.config)['run'], {'enabled': True, 'interval_minutes': 1440})
+        set_setting(self.config, None, 'jobs', 4)
+        self.assertEqual(profile(self.config)['run'], {'enabled': True, 'interval_minutes': 1440, 'jobs': 4})
         self.assertFalse(json.loads(self.schedule.read_text())['advisory_dry_run'])
         schedule = json.loads(self.schedule.read_text())
         schedule['jobs'] = 0

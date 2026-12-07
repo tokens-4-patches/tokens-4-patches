@@ -12,7 +12,7 @@ from target_visibility import atomic_text
 DEFAULT_PHASES = '1 2 3 4'
 PHASES = ('1', '2', '3', '4', '5', '6')
 SUBMISSION = {'submit_advisories': False, 'advisory_dry_run': True, 'advisory_mode': 'report', 'max_advisories_per_cycle': 1}
-RUN = ('enabled', 'interval_minutes')
+RUN = ('enabled', 'interval_minutes', 'jobs')
 GLOBAL = (*RUN, *SUBMISSION, 'report_enabled', 'report_model', 'phase_enabled', 'phase_model')
 TARGET = ('submit_advisories', 'report_enabled', 'report_model', 'inherit_reporting', 'phase_enabled', 'phase_model')
 
@@ -81,6 +81,8 @@ def validate(field, value):
     if field == 'enabled' and type(value) is bool:
         return value
     if field == 'interval_minutes' and type(value) is int and 5 <= value <= 10080:
+        return value
+    if field == 'jobs' and type(value) is int and 1 <= value <= 8:
         return value
     if field in ('report_enabled', 'submit_advisories', 'advisory_dry_run') and type(value) is bool:
         return value
