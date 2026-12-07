@@ -82,6 +82,17 @@ class SandboxIsolationTest(unittest.TestCase):
         self.assertEqual((self.sandbox / 'docker-compose.yml').read_text(),
                          'services:\n  app:\n    build:\n      context: .\n    ports:\n      - "3000:3000"\n')
 
+    def test_a_generated_sandbox_keeps_owning_its_port_on_resume(self):
+        sandbox_isolation.prepare(self.work, 'acme/web', port=25004, new_run=True)
+        self.compose('25004:25004')
+        sandbox_isolation.prepare(self.work, 'acme/web')
+        values = sandbox_isolation.prepare(self.work, 'acme/web', new_run=True)
+        self.assertEqual(values, {'T4P_SANDBOX_MODE': 'generated',
+                                  'T4P_SANDBOX_PROJECT': 'codecome-acme-web',
+                                  'T4P_SANDBOX_APP_PORT': 25004,
+                                  'T4P_SANDBOX_LOCK_PORT': 25004})
+        self.assertIn('APP_PORT=25004', (self.sandbox / '.env').read_text())
+
     def test_a_generated_sandbox_with_another_consistent_port_is_adopted(self):
         sandbox_isolation.prepare(self.work, 'acme/web', port=25003, new_run=True)
         self.compose('18080:8080')

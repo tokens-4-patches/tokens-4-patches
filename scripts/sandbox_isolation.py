@@ -207,9 +207,18 @@ def prepare(work: Path, repo: str, port: int | None = None,
     compose = sandbox / "docker-compose.yml"
     text = compose.read_text(encoding="utf-8") if compose.is_file() else ""
     published = ports(text) if text else []
-    state = None if new_run else _read_state(work)
-    if not isinstance(state, dict) or state.get("repo") != repo:
-        state = None
+    saved = _read_state(work)
+    if not isinstance(saved, dict) or saved.get("repo") != repo:
+        saved = None
+    state = saved
+    if new_run:
+        # A sandbox this runner generated owns its port for every later run.
+        # Keep exporting APP_PORT when the existing mapping is host==container.
+        own_port = bool(saved) and saved.get("mode") == "generated" and compose.is_file() \
+            and any(entry["host"] == int(saved.get("port") or 0)
+                    and entry["container"] == int(saved.get("port") or 0)
+                    for entry in published)
+        state = saved if own_port else None
 
     if state is None:
         if compose.is_file():
