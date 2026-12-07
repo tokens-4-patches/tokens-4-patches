@@ -170,20 +170,7 @@ class PublicStatusTest(unittest.TestCase):
             self.assertEqual(public_status(self.runs, self.db, self.config), {
                 "running": [], "pool": ["acme/new"], "spend_usd": [], "total_spend_usd": 1.25,
                 "cycle": {"status": "running", "next_run": None, "queue": ["acme/new"]},
-                "hidden": {"running": True, "queued": True, "total": True},
             })
-
-    def test_private_targets_are_reported_as_hidden_activity_without_names_or_spend(self) -> None:
-        self.config.with_name("target-visibility.json").write_text('{"acme/active":false}')
-        state = self.runs.parent / "state"
-        state.mkdir()
-        (state / "loop.lock").touch()
-        (state / "loop.json").write_text(json.dumps({"status": "waiting", "enabled": True, "next_run": 1800000000}))
-        with (state / "loop.lock").open("r") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            status = public_status(self.runs, self.db, self.config)
-            self.assertEqual(status["hidden"], {"running": False, "queued": True, "total": True})
-            self.assertNotIn("acme/active", json.dumps(status))
 
     def test_malformed_visibility_fails_closed(self) -> None:
         self.config.with_name("target-visibility.json").write_text('{broken')

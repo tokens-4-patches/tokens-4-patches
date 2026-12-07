@@ -171,35 +171,16 @@ def public_status(runs_dir: Path, db: Path = DEFAULT_DB, config: Path = DEFAULT_
             cycle_pool = [repo for repo in scan_order.ordered(configured, history) if repo in public_repos]
         except (OSError, ValueError):
             cycle_pool = ordered_pool
-    cycle = public_cycle(state, cycle_pool)
-    hidden_repos = set(configured or []) - public_repos
-    hidden_queued = False
-    if hidden_repos:
-        if cycle["status"] == "waiting":
-            hidden_queued = True
-        elif cycle["status"] == "running":
-            try:
-                queued = json.loads((state / "cycle-queue.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                queued = []
-            hidden_queued = any(isinstance(repo, str) and repo in hidden_repos for repo in queued)
-    payload = {
+    return {
         "running": sorted(running & public_repos),
         "pool": sorted(public_repos) if ordered_pool is not None else None,
-        "cycle": cycle,
+        "cycle": public_cycle(state, cycle_pool),
         "total_spend_usd": total_project_spend(spend),
         "spend_usd": None if spend is None or ordered_pool is None else [
             {"repo": repo, "estimated_usd": amount}
             for repo, amount in sorted(spend.items()) if repo in public_repos
         ],
     }
-    if hidden_repos:
-        payload["hidden"] = {
-            "running": bool(running & hidden_repos),
-            "queued": hidden_queued,
-            "total": True,
-        }
-    return payload
 
 
 class Handler(BaseHTTPRequestHandler):

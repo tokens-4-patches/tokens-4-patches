@@ -9,7 +9,7 @@ const projectKey = item => item.repo;
 const columns = [
   { id: "repo", header: "Project", isRowHeader: true, isSortable: true, width: { defaultValue: 320, grow: 1 }, bodyCell: item => item.repo },
   { id: "position", header: "Scan order", isSortable: true, align: "right", width: { defaultValue: 160 }, bodyCell: item => item.order },
-  { id: "cost", header: "Estimated spend", isSortable: true, align: "right", width: { defaultValue: 200 }, bodyCell: item => item.private ? "Hidden" : item.cost == null ? item.spendAvailable ? "No recorded spend" : "Unavailable" : formatUsd(item.cost) },
+  { id: "cost", header: "Estimated spend", isSortable: true, align: "right", width: { defaultValue: 200 }, bodyCell: item => item.cost == null ? item.spendAvailable ? "No recorded spend" : "Unavailable" : formatUsd(item.cost) },
 ];
 const defaultSettings = gridDefaults(columns);
 
@@ -62,21 +62,20 @@ function NextScan({ cycle, loading, loaded, active }) {
   </div>;
 }
 
-function ScanSchedule({ cycle, running, hiddenRunning, loading, loaded, stale }) {
+function ScanSchedule({ cycle, running, loading, loaded, stale }) {
   return <div className="scan-overview">
     <div className="scan-activity">
       <section aria-live="polite">
         <Heading level="2" size="medium">{stale ? "Scanning at last update" : "Scanning now"}</Heading>
-        {running.length || hiddenRunning ? <ul className="scan-list" role="list">
+        {running.length ? <ul className="scan-list" role="list">
             {running.map(repo => <li key={repo}>{stale ? repo : <Working>{repo}</Working>}</li>)}
-            {hiddenRunning && <li key="private">{stale ? "Private project" : <Working>Private project</Working>}</li>}
           </ul>
           : <BodyShort className="muted">{loaded ? "No public projects are scanning." : loading ? <Working>Checking scan activity</Working> : "Scan activity unavailable."}</BodyShort>}
       </section>
     </div>
     <section className="scan-schedule">
       <Heading level="2" size="medium">Next scan</Heading>
-      <NextScan cycle={cycle} loading={loading} loaded={loaded} active={running.length > 0 || hiddenRunning}/>
+      <NextScan cycle={cycle} loading={loading} loaded={loaded} active={running.length > 0}/>
     </section>
   </div>;
 }
@@ -88,9 +87,7 @@ function StatusPage() {
   const [view, setView] = useListQuery();
   const query = view.q || "";
   const sortOrder = sortFromParam(view.sort) || defaultSort;
-  const hidden = data?.hidden;
-  const hiddenRunning = Boolean(hidden?.running);
-  const live = data?.cycle?.status === "running" || (Array.isArray(data?.running) && data.running.length > 0) || hiddenRunning;
+  const live = data?.cycle?.status === "running" || (Array.isArray(data?.running) && data.running.length > 0);
   useEffect(() => {
     let active = true;
     async function refresh() {
@@ -131,11 +128,6 @@ function StatusPage() {
   };
   const rows = [...pool].filter(repo => repo.toLowerCase().includes(filter))
     .map(repo => ({ repo, cost: costs.get(repo), spendAvailable, position: rank(repo), order: order(repo) }));
-  if (hidden?.total && (!filter || "private projects".includes(filter))) {
-    rows.push({ repo: "Private projects", private: true, cost: null, spendAvailable: false,
-      position: Number.POSITIVE_INFINITY,
-      order: hidden.running ? "Running" : hidden.queued ? "Queued" : "Hidden" });
-  }
   rows.sort((a, b) => compareGridRows(a, b, sortOrder, item => item, projectKey));
   const total = data && "total_spend_usd" in data ? data.total_spend_usd
     : spendAvailable ? [...costs.values()].reduce((sum, cost) => sum + cost, 0) : null;
@@ -145,8 +137,8 @@ function StatusPage() {
       description="Self-hosted bug hunting: scan repositories, validate and review findings, prepare patches, and draft GitHub advisories."
       title={<img className="status-art" src="/t4p.png" width="460" height="460" alt="tokens/4/patches — a magnifying glass finding a bug"/>} />
     {failures >= 2 && <Alert variant="warning">{data ? "Status could not be refreshed. Showing the last update." : "Status unavailable. Retrying shortly."}</Alert>}
-    <ScanSchedule cycle={data?.cycle} running={running} hiddenRunning={hiddenRunning} loading={loading} loaded={Boolean(data)} stale={failures >= 2} />
-    <Panel title="Projects" description={hidden?.total ? "Private targets appear as one placeholder without their names, order or spend." : undefined}>
+    <ScanSchedule cycle={data?.cycle} running={running} loading={loading} loaded={Boolean(data)} stale={failures >= 2} />
+    <Panel title="Projects">
       {data && !poolAvailable && <Alert variant="warning" size="small">Project pool is unavailable.</Alert>}
       <FilterableGrid label="Projects" data={rows} columns={columns} getRowId={projectKey} defaultSettings={defaultSettings}
         query={query} onQueryChange={value => setView({q: value.trim() ? value : null})} isLoading={loading}
