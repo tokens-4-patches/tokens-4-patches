@@ -41,7 +41,7 @@ function NextScan({ cycle, loading, loaded }) {
     ["Seconds", remaining % 60],
   ];
   const note = loading && !loaded ? "Loading schedule"
-    : running ? "Starts after the current run finishes."
+    : running ? "Starts after the current scan finishes."
     : !loaded ? "Schedule unavailable."
     : !scheduled ? (status === "disabled" ? "Automatic scanning is off."
       : status === "offline" ? "The scheduler is offline." : "Schedule unavailable.")
@@ -64,9 +64,9 @@ function ScanSchedule({ cycle, running, loading, loaded, stale }) {
   return <div className="scan-overview">
     <div className="scan-activity">
       <section aria-live="polite">
-        <Heading level="2" size="medium">{stale ? "Running at last update" : "Running now"}</Heading>
+        <Heading level="2" size="medium">{stale ? "Scanning at last update" : "Scanning now"}</Heading>
         {running.length ? <ul className="scan-list" role="list">{running.map(repo => <li key={repo}>{stale ? repo : <Working>{repo}</Working>}</li>)}</ul>
-          : <BodyShort className="muted">{loaded ? "No public projects running." : loading ? <Working>Checking activity</Working> : "Activity unavailable."}</BodyShort>}
+          : <BodyShort className="muted">{loaded ? "No public projects are scanning." : loading ? <Working>Checking scan activity</Working> : "Scan activity unavailable."}</BodyShort>}
       </section>
     </div>
     <section className="scan-schedule">
@@ -120,7 +120,8 @@ function StatusPage() {
     : spendAvailable ? [...costs.values()].reduce((sum, cost) => sum + cost, 0) : null;
   const loading = !data && failures < 2;
   return <Shell area="status">
-    <PageIntro title="Project activity" description="Running work and recorded usage across the project pool." className="status-intro" action={<SpendTotal amount={total} loading={loading} />} />
+    <PageIntro className="status-intro" action={<SpendTotal amount={total} loading={loading} />}
+      title={<img className="status-art" src="/t4p.png" width="460" height="460" alt="tokens/4/patches — a magnifying glass finding a bug"/>} />
     {failures >= 2 && <Alert variant="warning">{data ? "Status could not be refreshed. Showing the last update." : "Status unavailable. Retrying shortly."}</Alert>}
     <ScanSchedule cycle={data?.cycle} running={running} loading={loading} loaded={Boolean(data)} stale={failures >= 2} />
     <Panel title="Projects">

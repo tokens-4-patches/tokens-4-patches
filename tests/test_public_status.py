@@ -241,7 +241,7 @@ class PublicStatusTest(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            for endpoint, content_type in (("/", "text/html"), ("/index.html", "text/html"), ("/ui.js", "text/javascript"), ("/ui.css", "text/css")):
+            for endpoint, content_type in (("/", "text/html"), ("/index.html", "text/html"), ("/ui.js", "text/javascript"), ("/ui.css", "text/css"), ("/t4p.png", "image/png")):
                 with urlopen(f"http://127.0.0.1:{server.server_port}{endpoint}") as response:
                     self.assertTrue(response.headers["Content-Type"].startswith(content_type))
                     self.assertEqual(response.headers["Cache-Control"], "no-cache")

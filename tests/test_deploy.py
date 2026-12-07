@@ -26,6 +26,7 @@ class DeployTest(unittest.TestCase):
                                         capture_output=True, check=True)
                 self.assertIn('Services and Tailscale skipped', result.stdout)
                 self.assertTrue((destination / 'web/ui.js').is_file())
+                self.assertTrue((destination / 'web/t4p.png').is_file())
                 self.assertTrue((destination / 'scripts/scan_loop.sh').is_file())
                 # The scanner loop runs the runner scripts directly.
                 for script in ('scan_loop.sh', 'scan_cycle.sh', 'scan_target.sh'):

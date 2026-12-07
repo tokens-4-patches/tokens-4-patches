@@ -54,7 +54,7 @@ git --version >/dev/null
 for file in "$root/t4p" "$root"/scripts/{serve_dashboard,serve_status,serve_review,service_ready,remediate,patch_feedback,patch_discovery,patch_messages,github_rate,security_route,scan_order}.py \
             "$root"/scripts/{schedule_config,scan_config,review_submission}.py \
             "$root"/scripts/{scan_lib,scan_target,scan_cycle,scan_loop}.sh \
-            "$root"/dashboard/{index.html,guide.html,dashboard.css,status.js} "$root/web/index.html" \
+            "$root"/dashboard/{index.html,guide.html,dashboard.css,status.js} "$root"/web/{index.html,t4p.png} \
             "$root"/systemd/tokens-4-patches-patch-{watch,discover}.{service,timer}; do
   if [[ ! -f $file ]]; then
     printf 'Missing installer input: %s\n' "$file" >&2
@@ -176,7 +176,7 @@ for folder in scripts dashboard review web; do
       # The scanner loop executes the runner scripts directly, so they keep
       # their executable bit. Everything else is run through an interpreter.
       *.sh) install -m 700 -- "$file" "$destination/$folder/" ;;
-      *.py|*/patch-agent.md|*.html|*.css|*.js) install -m 600 -- "$file" "$destination/$folder/" ;;
+      *.py|*/patch-agent.md|*.html|*.css|*.js|*.png) install -m 600 -- "$file" "$destination/$folder/" ;;
     esac
   done
 done

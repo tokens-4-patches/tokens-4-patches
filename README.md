@@ -10,7 +10,7 @@ published as a draft pull request in the advisory's temporary private fork.
 
 ## What it does
 
-- **Public status page** — project pool, running work, scan order and estimated spend.
+- **Public status page** — project pool, active scans, scan order and estimated spend.
 - **Private admin dashboard** — targets, scan stages and models, findings, spend, GitHub access and per-target overrides.
 - **Findings review** — search saved findings, preview the exact report or draft advisory, and send it to GitHub.
 - **Patch worker** — prepare a fix from a validated finding, watch the advisory for maintainer feedback, revise the proposal, and optionally publish a draft PR.

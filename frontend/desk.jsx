@@ -257,7 +257,7 @@ function Activity({ row, queued }) {
   const run = row.run;
   if (row.running) return <span className="cell-stack">
     <strong className="working"><span className="spinner" aria-hidden="true"/>{run ? stageName(run.phase) : 'Starting'}</strong>
-    <small className="cell-meta">{run?.state === 'running' ? 'Running now' : 'Preparing workspace'}</small>
+    <small className="cell-meta">{run?.state === 'running' ? 'Scanning now' : 'Preparing workspace'}</small>
   </span>;
   if (queued) return 'Queued';
   if (run && ['failed', 'interrupted'].includes(run.state)) return <span className="cell-stack">

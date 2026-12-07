@@ -217,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         rel = "index.html" if path in ("", "/", "/ui.html") else path.lstrip("/")
-        if rel not in {"index.html", "ui.js", "ui.css"}:
+        if rel not in {"index.html", "ui.js", "ui.css", "t4p.png"}:
             self._send(404, b"not found\n", "text/plain; charset=utf-8")
             return
         target = WEB_ROOT / rel
