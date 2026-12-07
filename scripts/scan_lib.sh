@@ -136,20 +136,25 @@ workspace_for() {
 }
 
 clear_snapshot() {
-  local work="$1" compose="$work/sandbox/docker-compose.yml"
+  local work="$1" compose="$work/sandbox/docker-compose.yml" service
   [[ -e "$work/src" ]] || return 0
   if rm -rf -- "$work/src" 2>/dev/null && [[ ! -e "$work/src" ]]; then
     return 0
   fi
   # Sandbox builds run as root and can leave root-owned files in src/. Clear
   # those through the workspace's own sandbox image when it is already built.
+  # Take the service name from the generated compose file: CodeCome's templates
+  # call it codecome-sandbox, and older builds of this runner hardcoded "app".
   if [[ -f "$compose" ]] && command -v docker >/dev/null 2>&1; then
     log "clearing root-owned files from the previous source snapshot"
+    service="$( cd "$work/sandbox" && docker compose config --services 2>/dev/null | sed -n '1p' )"
+    service="${service:-codecome-sandbox}"
     if ( cd "$work/sandbox" \
-         && docker compose run --rm --no-deps --entrypoint sh app -c 'rm -rf /workspace/src' ) >/dev/null 2>&1 \
+         && docker compose run --rm --no-deps --entrypoint sh "$service" -c 'rm -rf /workspace/src' ) >/dev/null 2>&1 \
        && [[ ! -e "$work/src" ]]; then
       return 0
     fi
+    warn "could not clear $work/src through compose service '$service'"
   fi
   die "cannot clear $work/src; previous sandbox files are owned by another user (remove them as root and retry)"
 }
@@ -168,7 +173,8 @@ copy_harness() {
     --exclude 'src' --exclude 'sandbox' --exclude 'itemdb' \
     --exclude '__pycache__' --exclude '.lock' --exclude '.lock.d' \
     --exclude 'meta.json' --exclude 'events.jsonl' \
-    --exclude '.tools' \
+    --exclude '.tools' --exclude '.pnpm-store' \
+    --exclude '.cache' --exclude '.pytest_cache' \
     "$CODECOME_DIR/" "$work/"
 
   # Share one managed CodeQL install across workspaces instead of downloading

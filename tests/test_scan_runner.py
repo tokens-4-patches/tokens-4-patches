@@ -116,6 +116,48 @@ class ScanRunnerTest(unittest.TestCase):
         self.assertIn('"state":"running"', (work / 'events.jsonl').read_text())
         self.assertTrue((self.root / 'state/opencode-configs').is_dir())
 
+    def test_root_owned_snapshot_is_cleared_through_the_compose_service(self):
+        work = self.root / 'runs/acme-web'
+        (work / 'src').mkdir(parents=True)
+        (work / 'src/root-owned').write_text('left by the sandbox\n')
+        (work / 'sandbox').mkdir()
+        (work / 'sandbox/docker-compose.yml').write_text(
+            'services:\n  acme-sandbox:\n    image: fixture\n')
+        # Simulate sandbox ownership: the runner cannot remove src itself.
+        (self.home / 'bin/rm').write_text(
+            '#!/bin/sh\n'
+            f'case "$*" in *"{work}/src"*) exit 1 ;; esac\n'
+            'exec /bin/rm "$@"\n')
+        (self.home / 'bin/rm').chmod(0o755)
+        docker_log = self.home / 'docker.log'
+        (self.home / 'bin/docker').write_text(
+            '#!/bin/sh\n'
+            f'printf "%s\\n" "$*" >> "{docker_log}"\n'
+            'if [ "$1 $2 $3" = "compose config --services" ]; then\n'
+            '  printf "acme-sandbox\\n"\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [ "$1 $2" = "compose run" ]; then\n'
+            f'  /bin/rm -rf "{work}/src"\n'
+            'fi\n'
+            'exit 0\n')
+        (self.home / 'bin/docker').chmod(0o755)
+        # Generated caches in the workspace are not part of the harness.
+        for cache in ('.pnpm-store', '.cache', '.pytest_cache'):
+            (work / cache).mkdir()
+            (work / cache / 'marker').write_text('cache\n')
+
+        result = self.run_script('scan_target.sh', 'acme/web', '1', '--prepare-only')
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = docker_log.read_text()
+        self.assertIn('compose config --services', calls)
+        self.assertIn('compose run --rm --no-deps --entrypoint sh acme-sandbox', calls)
+        self.assertNotIn(' sh app ', calls)
+        self.assertEqual((work / 'src/README.md').read_text(), '# acme/web\n')
+        for cache in ('.pnpm-store', '.cache', '.pytest_cache'):
+            self.assertTrue((work / cache / 'marker').is_file())
+
     def test_saved_selection_and_models_reach_the_phases(self):
         (self.root / 'config/scan-overrides.json').write_text(json.dumps(
             {'global_phase_models': {'1': 'vendor/global'},
