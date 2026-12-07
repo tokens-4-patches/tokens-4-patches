@@ -60,7 +60,7 @@ p { max-width: 65ch; margin: .65rem 0 0; }
 .main-content { flex: 1; padding-block: clamp(2rem, 6vw, 4rem); }
 .page-intro { margin-block-end: clamp(1.75rem, 5vw, 3rem); }
 .intro-text, .muted, .site-footer { color: var(--muted); }
-.site-footer { border-block-start: 1px solid var(--rule); padding-block: .9rem; font-size: .875rem; }
+.site-footer { padding-block: .9rem; font-size: .875rem; }
 .site-footer p { margin-block: 0; }
 
 .status-layout {
@@ -104,7 +104,7 @@ button:disabled, button[aria-disabled="true"] { opacity: .75; cursor: wait; }
 
 .guide { max-width: 52rem; }
 .workflow { margin-block: 1.25rem 0; padding-inline-start: 1.6rem; }
-.workflow li { padding: 1.25rem 0 1.25rem .4rem; border-block-start: 1px solid var(--rule); }
+.workflow li { padding: 1.25rem 0 1.25rem .4rem; }
 .workflow li::marker { color: var(--brand); font-weight: 650; }
 pre {
   margin-block: .75rem 0;

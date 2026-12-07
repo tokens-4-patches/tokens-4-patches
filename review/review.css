@@ -20,7 +20,7 @@ p { max-width: 70ch; color: var(--muted); }
 .intro-text { margin: .5rem 0 2.5rem; }
 table { width: 100%; border-collapse: collapse; margin-bottom: 2.5rem; }
 caption, h2 { text-align: start; font-size: 1.375rem; font-weight: 650; margin: 0 0 .75rem; }
-th, td { padding: .65rem 0; text-align: start; border-bottom: 1px solid var(--rule); }
+th, td { padding: .65rem 0; text-align: start; }
 thead th { color: var(--brand); background: #eaf1f9; }
 th, td { padding-inline: .875rem; }
 tbody th { font-weight: normal; }
@@ -39,7 +39,7 @@ button:disabled { opacity: .6; cursor: wait; }
 #notice[aria-busy="true"]::before { content: ''; display: inline-block; vertical-align: -.1em; width: .8em; height: .8em; margin-inline-end: .5em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: turn .9s linear infinite; }
 @keyframes turn { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { #notice[aria-busy="true"]::before { animation: none; } }
-details { padding-block: .8rem; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+details { padding-block: .8rem; overflow-wrap: anywhere; }
 summary { cursor: pointer; min-height: 44px; }
 summary small { display: block; color: var(--muted); }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
