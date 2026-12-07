@@ -380,7 +380,7 @@ function Records({ data, busy, change, request, message }) {
       return <div className="table-actions target-actions">
         {removed ? <Button size="small" variant="secondary" disabled={busy} onClick={() => updatePool(r.repo, 'add')}>Restore target</Button>
           : <Button size="small" variant="secondary" disabled={busy || r.running || data.queued?.includes(r.repo) || serviceDown}
-            onClick={() => {if (confirm(`Run ${r.repo} now with its saved phases? Each phase uses its saved model.`)) change('/api/run', {repo: r.repo}, `${r.repo} queued. The scanner service picks it up within about ten seconds.`);}}>Run now</Button>}
+            onClick={() => {if (confirm(`Start ${r.repo} now with its saved phases? It runs alongside any active scan and uses its saved model.`)) change('/api/run', {repo: r.repo}, `${r.repo} starting now. It runs alongside any active scan.`);}}>Run now</Button>}
         <ActionMenu size="small">
           <ActionMenu.Trigger>
             <Button size="small" variant="tertiary" disabled={busy} data-disable-keyboard-nav="true"

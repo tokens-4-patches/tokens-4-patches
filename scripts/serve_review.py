@@ -29,6 +29,7 @@ from remediate import GHSA, repository
 from repo_config import parse
 import review_submission
 import report_stages
+import run_now
 import scan_request
 import scan_resume
 import target_purge
@@ -262,7 +263,8 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                         return self.respond(200, json.dumps({'removed': result}).encode(), 'application/json')
                     change_pool(config, body['repo'], body['action'])
                 elif self.path == '/api/run':
-                    scan_request.request(data_root / 'state', config, body['repo'])
+                    result = run_now.start(data_root, config, body['repo'])
+                    return self.respond(200, json.dumps(result).encode(), 'application/json')
                 elif self.path == '/api/resume':
                     repo, phases, _ = scan_resume.queue(data_root, body['repo'])
                     return self.respond(200, json.dumps({'repo': repo, 'phases': phases}).encode(), 'application/json')
@@ -282,6 +284,8 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     set_public(config, body['repo'], body['public'])
                 else:
                     set_decision(data_root, db_path, body['repo'], body['id'], body['decision'])
+            except run_now.StartError as exc:
+                return self.respond(exc.status, str(exc).encode(), 'text/plain')
             except (target_purge.PurgeError, scan_request.RequestError) as exc:
                 return self.respond(409, str(exc).encode(), 'text/plain')
             except (KeyError, TypeError, ValueError):

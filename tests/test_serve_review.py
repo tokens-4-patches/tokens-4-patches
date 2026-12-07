@@ -20,6 +20,7 @@ import model_catalog
 import model_config
 import review_records
 import review_submission
+import run_now
 from serve_status import public_status
 
 
@@ -629,34 +630,48 @@ class FindingsReviewTest(unittest.TestCase):
             self.assertIn('No interrupted run', page)
             self.assertEqual(self.request('POST', '/api/resume', body=json.dumps({'repo': 'owner/project'}))[0], 401)
 
-    def test_run_now_queues_only_pool_targets_while_the_scanner_runs(self):
+    def test_run_now_starts_a_transient_run_immediately(self):
         root = self.db.parent
         self.enterContext(patch.dict('os.environ', XDG_CONFIG_HOME=str(root)))
-        (root / 'config').mkdir()
-        (root / 'config/repos.txt').write_text('owner/project\n')
+        config = root / 'config/repos.txt'
+        config.parent.mkdir()
+        config.write_text('owner/project\n')
         headers = self.start_admin(root)
 
         def post(repo, auth=headers):
             return self.request('POST', '/api/run', auth, json.dumps({'repo': repo}))
 
-        status, _, page = post('owner/project')
-        self.assertEqual(status, 409)
-        self.assertIn('scanner service is not running', page)
-        (root / 'state').mkdir()
-        marker = root / 'state/run-now/owner%2Fproject'
-        with (root / 'state/loop.lock').open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with patch('serve_review.run_now.start',
+                   return_value={'repo': 'owner/project', 'unit': 'tokens-4-patches-run-owner-project-x'}) as start:
             self.assertEqual(post('owner/project')[0], 200)
-            self.assertEqual(marker.read_text(), 'owner/project\n')
-            self.assertEqual(post('Owner/Project')[0], 200)
-            self.assertEqual([p.name for p in marker.parent.iterdir()], ['owner%2Fproject'])
+            start.assert_called_once_with(root, config, 'owner/project')
+            self.assertFalse((root / 'state/run-now').exists())
             inventory = json.loads(self.request(route='/api/inventory', headers=headers)[2])
-            self.assertEqual(inventory['queued'], ['owner/project'])
-            status, _, page = post('nope/project')
-            self.assertEqual(status, 409)
-            self.assertIn('project pool', page)
-            self.assertEqual(post('bad')[0], 409)
+            self.assertEqual(inventory['queued'], [])
+            self.assertEqual(post('Owner/Project')[0], 200)
+            self.assertEqual(start.call_count, 2)
             self.assertEqual(self.request('POST', '/api/run', body=json.dumps({'repo': 'owner/project'}))[0], 401)
+
+            start.side_effect = run_now.StartError('That target is already running.')
+            status, _, page = post('owner/project')
+            self.assertEqual(status, 409)
+            self.assertIn('already running', page)
+
+            start.side_effect = run_now.StartError('systemd-run is not available on this host.', 503)
+            status, _, page = post('owner/project')
+            self.assertEqual(status, 503)
+            self.assertIn('systemd-run', page)
+
+    def test_run_now_rejects_targets_outside_the_pool(self):
+        root = self.db.parent
+        self.enterContext(patch.dict('os.environ', XDG_CONFIG_HOME=str(root)))
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('owner/project\n')
+        headers = self.start_admin(root)
+        status, _, page = self.request('POST', '/api/run', headers, json.dumps({'repo': 'nope/project'}))
+        self.assertEqual(status, 409)
+        self.assertIn('project pool', page)
+        self.assertEqual(self.request('POST', '/api/run', headers, json.dumps({'repo': 'bad'}))[0], 409)
 
 
 if __name__ == '__main__':

@@ -135,6 +135,16 @@ class PublicStatusTest(unittest.TestCase):
         self.assertEqual(snapshot()["running"], [])
         self.assertEqual(snapshot()["total_spend_usd"], 0.048)
 
+    def test_a_direct_run_is_visible_before_meta_json_is_written(self) -> None:
+        fresh = self.runs / "fresh"
+        fresh.mkdir()
+        (fresh / "sandbox-isolation.json").write_text(json.dumps({"repo": "acme/new"}))
+        (fresh / ".lock").touch()
+        with (fresh / ".lock").open("r") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(public_status(self.runs, self.db, self.config)["running"],
+                             ["acme/new"])
+
     def test_non_object_workspace_metadata_is_skipped(self) -> None:
         (self.work / "meta.json").write_text("null")
         with (self.work / ".lock").open("r") as lock:

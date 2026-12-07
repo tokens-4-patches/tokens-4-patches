@@ -116,6 +116,11 @@ def project_sources(runs_dir: Path, db: Path, state: Path, jobs: Path):
                 continue
             repo = read_json(work / "meta.json").get("repo")
             if not isinstance(repo, str):
+                # A direct Run now writes its isolation state before the
+                # workspace copy finishes, so it is already active without
+                # meta.json.
+                repo = read_json(work / "sandbox-isolation.json").get("repo")
+            if not isinstance(repo, str):
                 continue
             try:
                 repo = normalize(repo)
