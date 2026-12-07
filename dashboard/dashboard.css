@@ -62,6 +62,8 @@ p { max-width: 65ch; margin: .65rem 0 0; }
 .intro-text, .muted, .site-footer { color: var(--muted); }
 .site-footer { padding-block: .9rem; font-size: .875rem; }
 .site-footer p { margin-block: 0; }
+.site-footer a { color: inherit; text-underline-offset: .18em; }
+.site-footer a:hover { color: var(--ink); }
 
 .status-layout {
   display: grid;

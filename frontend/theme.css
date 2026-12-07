@@ -26,6 +26,8 @@ body { margin: 0; }
 .edition { font-size: .95rem; }
 .status-intro h1 { font-size: clamp(2.5rem, 6vw, 4.3rem); letter-spacing: -.05em; line-height: 1.05; }
 .status-art { display: block; width: clamp(11rem, 26vw, 18rem); max-width: 100%; height: auto; }
+.status-intro .page-intro-main { display: flex; align-items: center; flex-wrap: wrap; gap: clamp(1rem, 2.5vw, 2.5rem); min-width: 0; }
+.status-intro .intro-text { max-width: 34ch; margin-top: 0; text-wrap: pretty; }
 .site-nav { display: flex; flex-wrap: wrap; gap: var(--ax-space-24); align-self: stretch; }
 .site-nav a {
   display: flex;
@@ -51,6 +53,9 @@ body { margin: 0; }
 .stage-card { min-width: 0; }
 .site-nav a[aria-current="page"] { border-color: #17493e; color: var(--ax-text-neutral); font-weight: 600; }
 .main-content { width: 100%; max-width: var(--content-width); margin-inline: auto; padding: var(--ax-space-48) var(--page-gutter) var(--ax-space-64); }
+.site-footer { width: 100%; max-width: var(--content-width); margin-inline: auto; padding: 0 var(--page-gutter) var(--ax-space-32); color: var(--ax-text-neutral-subtle); font-size: .875rem; }
+.site-footer a { color: inherit; text-underline-offset: .18em; }
+.site-footer a:hover { color: var(--ax-text-neutral); }
 .page-intro { display: flex; justify-content: space-between; align-items: center; gap: var(--ax-space-24); flex-wrap: wrap; margin-bottom: var(--ax-space-40); }
 .intro-text { color: var(--ax-text-neutral-subtle); max-width: 70ch; margin-top: var(--ax-space-8); }
 .spend-total { display: grid; justify-items: start; gap: .15rem; margin: 0; padding: 0; border: 0; background: none; color: inherit; text-align: left; font: inherit; }

@@ -20,11 +20,12 @@ export function Shell({ area, children }) {
       </nav>}
     </div></header>
     <main className="main-content">{children}</main>
+    <footer className="site-footer"><a href="https://github.com/tokens-4-patches/tokens-4-patches" target="_blank" rel="noreferrer noopener">View source on GitHub</a></footer>
   </div></Provider>;
 }
 
 export function PageIntro({ title, description, action, className = "" }) {
-  return <div className={`page-intro ${className}`}><div><Heading level="1" size="xlarge">{title}</Heading>{description && <BodyShort className="intro-text">{description}</BodyShort>}</div>{action}</div>;
+  return <div className={`page-intro ${className}`}><div className="page-intro-main">{title && <Heading level="1" size="xlarge">{title}</Heading>}{description && <BodyShort className="intro-text">{description}</BodyShort>}</div>{action}</div>;
 }
 
 export function Panel({ title, description, children, className = "", action }) {

@@ -121,6 +121,7 @@ function StatusPage() {
   const loading = !data && failures < 2;
   return <Shell area="status">
     <PageIntro className="status-intro" action={<SpendTotal amount={total} loading={loading} />}
+      description="Follow the public project pool: what is scanning now, what comes next, and what the work costs."
       title={<img className="status-art" src="/t4p.png" width="460" height="460" alt="tokens/4/patches — a magnifying glass finding a bug"/>} />
     {failures >= 2 && <Alert variant="warning">{data ? "Status could not be refreshed. Showing the last update." : "Status unavailable. Retrying shortly."}</Alert>}
     <ScanSchedule cycle={data?.cycle} running={running} loading={loading} loaded={Boolean(data)} stale={failures >= 2} />
