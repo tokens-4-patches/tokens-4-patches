@@ -37,8 +37,14 @@ def selection(value):
 def models(values):
     if not isinstance(values, dict):
         raise ValueError('Invalid phase models')
-    return {stage: model_config.normalize(value) for stage, value in values.items()
-            if stage in PHASES and isinstance(value, str) and value}
+    result = {}
+    for stage, value in values.items():
+        if stage not in PHASES or not isinstance(value, (str, list)):
+            continue
+        chain = model_config.normalize_chain(value)
+        if chain:
+            result[stage] = chain
+    return result
 
 
 def profile(config):
@@ -66,8 +72,10 @@ def profile(config):
     return {'phases': selection(schedule.get('phases', DEFAULT_PHASES)), 'submission': options,
             'models': models(overrides.get('global_phase_models', {})), 'targets': result,
             'run': {field: saved[field] for field in RUN},
-            # The scanner default: the saved model, or the built-in one.
-            'base': base['model'], 'base_saved': base['model'] if base['configured'] else '',
+            # The scanner default: the saved chain, or the built-in one.
+            'base': base['model'], 'base_models': base['models'],
+            'base_saved': base['model'] if base['configured'] else '',
+            'base_saved_models': base['models'] if base['configured'] else [],
             'base_default': base['default']}
 
 
@@ -91,14 +99,26 @@ def phase_setting(field, value):
         phase, kind = '6', field.removeprefix('report_')
     elif field in ('phase_enabled', 'phase_model'):
         kind = field.removeprefix('phase_')
-        if not isinstance(value, dict) or set(value) != {'phase', kind}:
+        if not isinstance(value, dict):
             raise ValueError('Invalid phase setting')
-        phase, value = value['phase'], value[kind]
+        if kind == 'enabled':
+            if set(value) != {'phase', 'enabled'}:
+                raise ValueError('Invalid phase setting')
+            phase, value = value['phase'], value['enabled']
+        else:
+            if 'phase' not in value or not ({'model', 'models'} & set(value)):
+                raise ValueError('Invalid phase setting')
+            phase = value['phase']
+            value = value['models'] if 'models' in value else value['model']
     else:
         return None
-    if not isinstance(phase, str) or phase not in PHASES or not isinstance(value, str if kind == 'model' else bool):
+    if not isinstance(phase, str) or phase not in PHASES:
         raise ValueError('Invalid phase setting')
-    return phase, kind, model_config.normalize(value) if kind == 'model' else value
+    if kind == 'model':
+        return phase, kind, model_config.normalize_chain(value)
+    if type(value) is not bool:
+        raise ValueError('Invalid phase setting')
+    return phase, kind, value
 
 
 def check(data, path, schedule_path):
@@ -138,12 +158,12 @@ def set_setting(config, repo, field, value):
         if not isinstance(section, dict):
             raise ValueError('Invalid saved profile')
         if phase and phase[1] == 'model':
-            stage, _, model = phase
+            stage, _, chain = phase
             values = section.setdefault('phase_models' if target else 'global_phase_models', {})
             if not isinstance(values, dict):
                 raise ValueError('Invalid saved models')
-            if model:
-                values[stage] = model
+            if chain:
+                values[stage] = chain
             else:
                 values.pop(stage, None)
         elif inherit:

@@ -21,12 +21,12 @@ def phase_models(value):
     if not isinstance(value, dict):
         raise ValueError('phase models must be an object')
     result = {}
-    for phase, model in value.items():
-        if phase not in VALID_PHASES or not isinstance(model, str):
-            raise ValueError('phase models must map phases 1..6 to model slugs')
-        normalized = model_config.normalize(model)
-        if normalized:
-            result[phase] = normalized
+    for phase, models in value.items():
+        if phase not in VALID_PHASES or not isinstance(models, (str, list)):
+            raise ValueError('phase models must map phases 1..6 to model chains')
+        chain = model_config.normalize_chain(models)
+        if chain:
+            result[phase] = chain
     return result
 
 
@@ -74,8 +74,13 @@ def resolve(data, repo, phases, use_target_phases=True):
 
 
 def shell(data):
-    """Shell assignments for the runner: phases and one phase_models entry per model."""
-    models = ' '.join(f'phase_models[{phase}]={shlex.quote(model)}' for phase, model in sorted(data['phase_models'].items()))
+    """Shell assignments for the runner: phases and one space-separated chain per phase."""
+    assignments = []
+    for phase, value in sorted(data['phase_models'].items()):
+        chain = model_config.normalize_chain(value)
+        if chain:
+            assignments.append(f'phase_models[{phase}]={shlex.quote(" ".join(chain))}')
+    models = ' '.join(assignments)
     return f"phases={shlex.quote(data['phases'])}{(' ' + models) if models else ''}"
 
 

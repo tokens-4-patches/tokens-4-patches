@@ -20,10 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 import model_catalog  # noqa: E402
 
-OPENROUTER, ZAI = 'openrouter', 'zai-coding-plan'
+OPENROUTER, ZAI, GO = 'openrouter', 'zai-coding-plan', 'opencode-go'
 URL = 'https://provider.example/models'
 SECRET = 'sk-test-SENTINEL-0f3a9c'
-KEYS = ('OPENROUTER_API_KEY', 'ZAI_API_KEY', 'ZHIPU_API_KEY')
+KEYS = ('OPENROUTER_API_KEY', 'ZAI_API_KEY', 'ZHIPU_API_KEY', 'OPENCODE_API_KEY')
 OPENROUTER_MODELS = [{'id': 'author/model', 'name': 'Author Model'}]
 ZAI_MODELS = [{'id': 'glm-5.4', 'name': 'GLM 5.4'}]
 T0 = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
@@ -180,6 +180,20 @@ class ResponseParsingTest(NoNetworkTestCase):
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 model_catalog._openrouter(payload)
 
+    # --- OpenCode Go lists --------------------------------------------------
+
+    def test_opencode_go_keeps_plain_model_ids(self):
+        payload = {'data': [{'id': 'deepseek-v4.1-flash', 'name': 'DeepSeek V4.1 Flash'},
+                            {'id': 'glm-5.3-flash', 'name': 'GLM-5.3-Flash'},
+                            {'id': 'not an id'}, {'id': 'a//b'}, {'id': 7}, None]}
+        self.assertEqual(model_catalog._opencode_go(payload),
+                         [{'id': 'deepseek-v4.1-flash', 'name': 'DeepSeek V4.1 Flash'},
+                          {'id': 'glm-5.3-flash', 'name': 'GLM-5.3-Flash'}])
+        self.assertEqual(model_catalog._opencode_go(payload['data']), model_catalog._opencode_go(payload))
+        for value in (None, 'text', {}, {'data': None}, {'data': 'x'}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                model_catalog._opencode_go(value)
+
     # --- Z.AI lists ---------------------------------------------------------
 
     def test_zai_accepts_a_data_object_or_a_bare_list(self):
@@ -310,26 +324,30 @@ class FetchTest(NoNetworkTestCase):
 
     def test_default_fetchers_read_each_key_when_they_run(self):
         fetchers = model_catalog.default_fetchers()                     # created before any key is set
-        self.assertEqual(sorted(fetchers), sorted([OPENROUTER, ZAI]))
+        self.assertEqual(sorted(fetchers), sorted([OPENROUTER, ZAI, GO]))
         with env(), patch.object(model_catalog, '_get', return_value={'data': OPENROUTER_MODELS}) as get:
             self.assertEqual(fetchers[OPENROUTER](), OPENROUTER_MODELS)
             get.assert_called_with(model_catalog.OPENROUTER_URL, '')
             with self.assertRaises(model_catalog.KeyRequired):
                 fetchers[ZAI]()
-        with env(OPENROUTER_API_KEY=' ' + SECRET + ' ', ZHIPU_API_KEY=SECRET), \
+        with env(OPENROUTER_API_KEY=' ' + SECRET + ' ', ZHIPU_API_KEY=SECRET, OPENCODE_API_KEY=SECRET), \
                 patch.object(model_catalog, '_get', return_value={'data': OPENROUTER_MODELS}) as get:
             fetchers[OPENROUTER]()
             get.assert_called_with(model_catalog.OPENROUTER_URL, SECRET)    # stripped, when it runs
             fetchers[ZAI]()
             get.assert_called_with(model_catalog.ZAI_URL, SECRET)
+            fetchers[GO]()
+            get.assert_called_with(model_catalog.OPENCODE_GO_URL, SECRET)
 
     def test_default_configured_reports_each_key(self):
         configured = model_catalog.default_configured()
-        self.assertEqual(sorted(configured), sorted([OPENROUTER, ZAI]))
+        self.assertEqual(sorted(configured), sorted([OPENROUTER, ZAI, GO]))
         with env():
-            self.assertEqual([configured[OPENROUTER](), configured[ZAI]()], [False, False])
+            self.assertEqual([configured[OPENROUTER](), configured[ZAI](), configured[GO]()], [False, False, False])
         with env(ZAI_API_KEY=SECRET):
-            self.assertEqual([configured[OPENROUTER](), configured[ZAI]()], [False, True])
+            self.assertEqual([configured[OPENROUTER](), configured[ZAI](), configured[GO]()], [False, True, False])
+        with env(OPENCODE_API_KEY=SECRET):
+            self.assertEqual([configured[OPENROUTER](), configured[ZAI](), configured[GO]()], [False, False, True])
 
 
 class CatalogTest(NoNetworkTestCase):
@@ -656,10 +674,16 @@ class MainTest(NoNetworkTestCase):
     def test_without_json_it_refreshes_what_is_due(self):
         with env(), patch.object(model_catalog, '_get', return_value={'data': OPENROUTER_MODELS}) as get:
             self.assertEqual(self.main(), (0, ''))
-        get.assert_called_once_with(model_catalog.OPENROUTER_URL, '')   # the public list, without a key
+        # Both public lists are refreshed; Z.AI needs a key and waits.
+        self.assertEqual(get.call_args_list, [
+            unittest.mock.call(model_catalog.OPENROUTER_URL, ''),
+            unittest.mock.call(model_catalog.OPENCODE_GO_URL, ''),
+        ])
         saved = model_catalog.read_snapshot(self.root)['providers']
         self.assertEqual(saved[OPENROUTER]['models'], OPENROUTER_MODELS)
         self.assertEqual(saved[OPENROUTER]['key_configured'], False)
+        self.assertEqual(saved[GO]['models'], OPENROUTER_MODELS)
+        self.assertEqual(saved[GO]['key_configured'], False)
         self.assertEqual(saved[ZAI], shown('Z.AI Coding Plan', waiting_for_key=True, key_configured=False))
         status, output = self.main('--json')
         self.assertEqual((status, json.loads(output)['providers'][OPENROUTER]['models']), (0, OPENROUTER_MODELS))

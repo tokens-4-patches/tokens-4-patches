@@ -1,16 +1,18 @@
 import React, { useState } from 'react';
 import { BodyShort, Button, Checkbox, Heading, Select } from '@navikt/ds-react';
-import { ModelPicker } from './models';
+import { ModelPicker, modelChain } from './models';
 
 export const stageNames = ['Recon & sandbox', 'Find potential vulnerabilities', 'Challenge the findings', 'Validate findings', 'Develop exploits', 'Write a local report', 'Submit findings to GitHub'];
 const intervals = [[60, 'Every hour'], [360, 'Every 6 hours'], [720, 'Every 12 hours'], [1440, 'Daily'], [10080, 'Weekly']];
+const chainText = value => modelChain(value).join(' → ');
 
 function PhaseModel({ phase, saved, inherited, busy, save }) {
-  const [value, setValue] = useState(saved);
-  return <form className="form-row" onSubmit={e => {e.preventDefault(); save('phase_model', {phase, model: value.trim()});}}>
-    <ModelPicker className="grow" size="small" label={`${stageNames[Number(phase) - 1]} model`} value={value}
-      description={`Leave blank to inherit ${inherited}.`} onChange={setValue}/>
-    <Button size="small" type="submit" disabled={busy || value.trim() === saved}>Save model</Button></form>;
+  const initial = modelChain(saved);
+  const [value, setValue] = useState(initial);
+  return <form className="form-row" onSubmit={e => {e.preventDefault(); save('phase_model', {phase, models: value});}}>
+    <ModelPicker className="grow" label={`${stageNames[Number(phase) - 1]} models`} value={value}
+      description={`Tried in order. Leave blank to inherit ${chainText(inherited)}.`} onChange={setValue}/>
+    <Button type="submit" disabled={busy || JSON.stringify(value) === JSON.stringify(initial)}>Save models</Button></form>;
 }
 
 function Scanner({ profile, busy, save }) {
@@ -52,9 +54,9 @@ export function StageCards({ profile, repo = null, busy, change }) {
     {repo && <BodyShort size="small">{override?.phases ? `Target phase selection: ${selected.join(', ')}` : `Using global phase selection: ${selected.join(', ')}`}</BodyShort>}
     <div className="phase-list">{stageNames.map((name, index) => {
       const id = String(index + 1), advisory = id === '7';
-      const inherited = (repo && profile.models[id]) || profile.base;
-      const savedModel = (repo ? override?.models?.[id] : profile.models[id]) || '';
-      const modelSource = savedModel ? repo ? 'Target override' : 'Global phase model' : repo && profile.models[id] ? 'Global phase model' : 'Default model';
+      const inherited = modelChain((repo && profile.models[id]) || profile.base_models || profile.base);
+      const savedModel = modelChain(repo ? override?.models?.[id] : profile.models[id]);
+      const modelSource = savedModel.length ? repo ? 'Target override' : 'Global phase model' : repo && profile.models[id]?.length ? 'Global phase model' : 'Default model';
       return <section key={id} className="stage-card">
         <Checkbox disabled={busy} checked={advisory ? (repo ? targetAllows : settings.submit_advisories) : selected.includes(id)}
           onChange={e => save(advisory ? 'submit_advisories' : 'phase_enabled', advisory ? e.target.checked : {phase: id, enabled: e.target.checked})}>
@@ -66,8 +68,8 @@ export function StageCards({ profile, repo = null, busy, change }) {
               <Checkbox checked={settings.advisory_dry_run} disabled={busy} onChange={e => {if (e.target.checked || confirm('Allow real GitHub submissions if an automatic cycle runs?')) save('advisory_dry_run', e.target.checked);}}>Preview only (dry run)</Checkbox>
               <Select size="small" label="Maximum advisories per cycle" value={settings.max_advisories_per_cycle} disabled={busy} onChange={e => save('max_advisories_per_cycle', Number(e.target.value))}>
                 {Array.from({length:10}, (_, i) => <option key={i+1}>{i+1}</option>)}</Select></>)
-            : <><PhaseModel key={`${repo}:${id}:${savedModel}`} phase={id} saved={savedModel} inherited={inherited} busy={busy} save={save}/>
-              <BodyShort size="small">{modelSource}: {savedModel || inherited}</BodyShort></>}
+            : <><PhaseModel key={`${repo}:${id}:${savedModel.join(',')}`} phase={id} saved={savedModel} inherited={inherited} busy={busy} save={save}/>
+              <BodyShort size="small">{modelSource}: {chainText(savedModel.length ? savedModel : inherited)}</BodyShort></>}
         </div></section>;
     })}</div>
     {repo && <div><Button type="button" size="small" variant="secondary" disabled={busy} onClick={() => save('inherit_reporting', true)}>Match global phase selection and inclusion</Button></div>}

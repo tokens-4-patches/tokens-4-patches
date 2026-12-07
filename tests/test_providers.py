@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,8 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 import providers  # noqa: E402
 
-OPENROUTER, ZAI = 'openrouter', 'zai-coding-plan'
-KEYS = ('OPENROUTER_API_KEY', 'ZAI_API_KEY', 'ZHIPU_API_KEY')
+OPENROUTER, ZAI, GO = 'openrouter', 'zai-coding-plan', 'opencode-go'
+KEYS = ('OPENROUTER_API_KEY', 'ZAI_API_KEY', 'ZHIPU_API_KEY', 'OPENCODE_API_KEY')
 
 
 def env(**values):
@@ -20,8 +21,16 @@ def env(**values):
 
 class ProvidersTest(unittest.TestCase):
     def setUp(self) -> None:
-        # A key in the shell running the tests must not count as a configured provider.
-        patcher = env()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / 'data'
+        # A key in the shell running the tests must not count as configured.
+        patcher = patch.dict(os.environ, {
+            **{name: '' for name in KEYS},
+            'XDG_CONFIG_HOME': str(Path(self.tmp.name) / 'config'),
+            'T4P_DATA_ROOT': str(self.root),
+            'T4P_STATE_DIR': '',
+        })
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -30,8 +39,9 @@ class ProvidersTest(unittest.TestCase):
     def test_split_cuts_at_the_first_slash(self) -> None:
         self.assertEqual(providers.split('openrouter/vendor/model'), (OPENROUTER, 'vendor/model'))
         self.assertEqual(providers.split('zai-coding-plan/glm-5.4'), (ZAI, 'glm-5.4'))
+        self.assertEqual(providers.split('opencode-go/deepseek-v4.1-flash'), (GO, 'deepseek-v4.1-flash'))
         self.assertEqual(providers.split('vendor/model'), ('vendor', 'model'))
-        self.assertEqual(providers.split('glm-5.4'), ('glm-5.4', ''))   # no slash: only a provider part
+        self.assertEqual(providers.split('glm-5.4'), ('glm-5.4', ''))   # no slash: only an entrypoint part
         self.assertEqual(providers.split('openrouter/'), (OPENROUTER, ''))
         self.assertEqual(providers.split('/model'), ('', 'model'))
 
@@ -53,16 +63,17 @@ class ProvidersTest(unittest.TestCase):
             with self.subTest(model_id=model_id):
                 self.assertFalse(providers.valid_model(OPENROUTER, model_id))
 
-    def test_zai_ids_are_plain_names_or_vendor_models(self) -> None:
-        for model_id in ('glm-5.4', 'vendor/model', 'g' * 200):
-            with self.subTest(model_id=model_id):
-                self.assertTrue(providers.valid_model(ZAI, model_id))
-        for model_id in ('', 'glm 5.4', 'glm-5.4!', 'glm-5.4(', 'mödell', 'g' * 201, 'https://api.z.ai/x', 'a//b',
-                         'glm-5.4\n'):
-            with self.subTest(model_id=model_id):
-                self.assertFalse(providers.valid_model(ZAI, model_id))
+    def test_plain_ids_are_names_or_vendor_models(self) -> None:
+        for provider_id in (ZAI, GO):
+            for model_id in ('glm-5.4', 'vendor/model', 'deepseek-v4.1-flash', 'g' * 200):
+                with self.subTest(provider=provider_id, model_id=model_id):
+                    self.assertTrue(providers.valid_model(provider_id, model_id))
+            for model_id in ('', 'glm 5.4', 'glm-5.4!', 'glm-5.4(', 'mödell', 'g' * 201, 'https://api.z.ai/x', 'a//b',
+                             'glm-5.4\n'):
+                with self.subTest(provider=provider_id, model_id=model_id):
+                    self.assertFalse(providers.valid_model(provider_id, model_id))
 
-    def test_an_unknown_provider_accepts_no_model(self) -> None:
+    def test_an_unknown_entrypoint_accepts_no_model(self) -> None:
         for provider_id in ('nope', '', OPENROUTER.upper()):
             with self.subTest(provider_id=provider_id):
                 self.assertFalse(providers.valid_model(provider_id, 'glm-5.4'))
@@ -75,6 +86,7 @@ class ProvidersTest(unittest.TestCase):
         self.assertEqual(providers.provider_of('openrouter/openrouter/auto'), OPENROUTER)
         self.assertEqual(providers.provider_of('zai-coding-plan/glm-5.4'), ZAI)
         self.assertEqual(providers.provider_of('zai-coding-plan/vendor/model'), ZAI)
+        self.assertEqual(providers.provider_of('opencode-go/deepseek-v4.1-flash'), GO)
         # ``auto`` is a real OpenRouter slug, not an ``author/model`` id.
         for value in ('openrouter/auto', 'openrouter/a/b/c', 'zai-coding-plan/', 'nope/glm-5.4', 'glm-5.4', '', None):
             with self.subTest(value=value):
@@ -99,30 +111,83 @@ class ProvidersTest(unittest.TestCase):
             self.assertFalse(providers.configured(providers.PROVIDERS[OPENROUTER]))   # keys are not shared
 
     def test_provider_wiring(self) -> None:
-        zai, openrouter = providers.PROVIDERS[ZAI], providers.PROVIDERS[OPENROUTER]
-        self.assertEqual(sorted(providers.PROVIDERS), [OPENROUTER, ZAI])
+        zai, openrouter, go = (providers.PROVIDERS[name] for name in (ZAI, OPENROUTER, GO))
+        self.assertEqual(sorted(providers.PROVIDERS), [GO, OPENROUTER, ZAI])
         self.assertEqual((zai.id, zai.label), (ZAI, 'Z.AI Coding Plan'))
         self.assertEqual((zai.secret_env, zai.key_env), ('ZAI_API_KEY', 'ZHIPU_API_KEY'))
         self.assertEqual((openrouter.id, openrouter.label), (OPENROUTER, 'OpenRouter'))
         self.assertEqual((openrouter.secret_env, openrouter.key_env), ('OPENROUTER_API_KEY', 'OPENROUTER_API_KEY'))
+        self.assertEqual((go.id, go.label), (GO, 'OpenCode Go'))
+        self.assertEqual((go.secret_env, go.key_env), ('OPENCODE_API_KEY', 'OPENCODE_API_KEY'))
 
-    # --- status ------------------------------------------------------------
+    def test_a_key_saved_in_the_database_is_a_fallback_behind_the_environment(self) -> None:
+        openrouter = providers.PROVIDERS[OPENROUTER]
+        secret = 'sk-or-v1-0123456789abcdef'
+        self.assertEqual(providers.key(openrouter, self.root), '')
+        providers.store(self.root, OPENROUTER, secret)
+        self.assertEqual(providers.key(openrouter, self.root), secret)
+        self.assertEqual(providers.source(openrouter, self.root), 'database')
+        with env(OPENROUTER_API_KEY='environment-key'):
+            self.assertEqual(providers.key(openrouter, self.root), 'environment-key')
+            self.assertEqual(providers.source(openrouter, self.root), 'environment')
+        providers.store(self.root, OPENROUTER, None)
+        self.assertEqual(providers.key(openrouter, self.root), '')
 
-    def test_status_lists_each_provider_and_never_a_key(self) -> None:
+    def test_status_lists_each_entrypoint_and_never_a_key(self) -> None:
         with env():
-            self.assertEqual([(item['id'], item['configured']) for item in providers.status()],
-                             [(OPENROUTER, False), (ZAI, False)])
+            self.assertEqual([(item['id'], item['configured']) for item in providers.status(self.root)],
+                             [(OPENROUTER, False), (ZAI, False), (GO, False)])
         secret = 'sk-test-SENTINEL-0f3a9c'
         with env(OPENROUTER_API_KEY=' ' + secret + ' ', ZAI_API_KEY=secret, ZHIPU_API_KEY=secret):
-            status = providers.status()
-            self.assertEqual([(item['id'], item['configured']) for item in status], [(OPENROUTER, True), (ZAI, True)])
-            self.assertEqual([item['label'] for item in status], ['OpenRouter', 'Z.AI Coding Plan'])
-            self.assertEqual([item['env'] for item in status], ['OPENROUTER_API_KEY', 'ZAI_API_KEY'])
+            status = providers.status(self.root)
+            self.assertEqual([(item['id'], item['configured']) for item in status],
+                             [(OPENROUTER, True), (ZAI, True), (GO, False)])
+            self.assertEqual([item['label'] for item in status], ['OpenRouter', 'Z.AI Coding Plan', 'OpenCode Go'])
+            self.assertEqual([item['env'] for item in status], ['OPENROUTER_API_KEY', 'ZAI_API_KEY', 'OPENCODE_API_KEY'])
+            self.assertEqual([item['source'] for item in status], ['environment', 'environment', 'missing'])
             for item in status:
                 with self.subTest(item=item):
-                    self.assertEqual(sorted(item), ['configured', 'env', 'id', 'label'])
+                    self.assertEqual(sorted(item), ['configured', 'env', 'id', 'label', 'preview', 'source'])
             self.assertNotIn(secret, json.dumps(status))
             self.assertNotIn(secret, repr(status))
+        providers.store(self.root, GO, secret)
+        saved = next(item for item in providers.status(self.root) if item['id'] == GO)
+        self.assertEqual((saved['source'], saved['configured']), ('database', True))
+        self.assertEqual(saved['preview'], '••••' + secret[-4:])
+        self.assertNotIn(secret, json.dumps(saved))
+
+    def test_subscription_billing_is_saved_and_cleared(self) -> None:
+        self.assertEqual(providers.billing(self.root), {})
+        providers.store_billing(self.root, GO, 10, 500_000_000)
+        self.assertEqual(providers.billing(self.root), {GO: {'monthly_price_usd': 10.0, 'monthly_tokens': 500_000_000}})
+        providers.store_billing(self.root, ZAI, 15.5, 1_000_000)
+        self.assertEqual(sorted(providers.billing(self.root)), [GO, ZAI])
+        providers.store_billing(self.root, GO, None, None)
+        self.assertEqual(sorted(providers.billing(self.root)), [ZAI])
+        for args in ((0, 0), (None, 1), (10, None), (10, -1), ('x', 1)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                providers.store_billing(self.root, GO, *args)
+        with self.assertRaises(ValueError):
+            providers.store_billing(self.root, OPENROUTER, 10, 1_000_000)
+        with self.assertRaises(ValueError):
+            providers.store_billing(self.root, 'nope', 10, 1_000_000)
+
+    def test_shell_exports_only_saved_keys_that_the_environment_lacks(self) -> None:
+        secret = 'oc_sk_test_0123456789'
+        providers.store(self.root, GO, secret)
+        with env():
+            self.assertIn(f"export OPENCODE_API_KEY={secret}", providers.shell_exports(self.root))
+        with env(OPENCODE_API_KEY='environment-wins'):
+            self.assertNotIn(secret, providers.shell_exports(self.root))
+
+    def test_the_env_file_is_a_source_but_not_loaded_by_the_dashboard(self) -> None:
+        config = Path(self.tmp.name) / 'config' / 'tokens-4-patches'
+        config.mkdir(parents=True)
+        (config / '.env').write_text('OPENROUTER_API_KEY="sk-or-file-key"\n')
+        with env():
+            self.assertEqual(providers.environment_key(providers.PROVIDERS[OPENROUTER]), '')
+            self.assertEqual(providers.key(providers.PROVIDERS[OPENROUTER], self.root), '')
+            self.assertEqual(providers.source(providers.PROVIDERS[OPENROUTER], self.root), 'environment')
 
 
 if __name__ == '__main__':

@@ -5,7 +5,7 @@ import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
 import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
 import { StageCards, stageNames } from './stages';
-import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ModelProviderStatus } from './models';
+import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ProviderKeys, modelChain } from './models';
 
 const findingsPage = location.pathname !== '/';
 const title = findingsPage ? 'Findings' : 'Admin dashboard';
@@ -185,17 +185,18 @@ function FindingDetail({ item, change, busy, request }) {
 
 // Pick a provider, then one of its models (searched as you type) or type a model ID.
 function ModelForm({ repo = null, saved, busy, change, inherited, endpoint = '/api/patch-model', label, description }) {
-  const [value, setValue] = useState(saved || '');
-  useEffect(() => {setValue(saved || '');}, [repo, saved]);
+  const initial = modelChain(saved);
+  const [value, setValue] = useState(initial);
+  useEffect(() => {setValue(modelChain(saved));}, [repo, JSON.stringify(saved)]);
   label = label || (repo ? 'Project patch model' : 'Default patch model');
   async function save(event) {
     event.preventDefault();
-    await change(endpoint, {repo, model: value.trim()}, `${label} saved.`);
+    await change(endpoint, {repo, models: value}, `${label} saved.`);
   }
   return <form className="form-row" onSubmit={save}>
     <ModelPicker className="grow" label={label} value={value} onChange={setValue}
       description={description || (repo ? `Leave blank to inherit ${inherited || 'the worker default'}.` : 'Leave blank to use the worker environment or its built-in default.')}/>
-    <Button type="submit" disabled={busy || value.trim() === (saved || '')}>Save model</Button></form>;
+    <Button type="submit" disabled={busy || JSON.stringify(value) === JSON.stringify(initial)}>Save model</Button></form>;
 }
 
 function ProjectSettings({ row, data, busy, change, close }) {
@@ -451,32 +452,38 @@ const rateNames = {core: 'REST core', search: 'Search', code_search: 'Code searc
 const rateOrder = ['core', 'search', 'code_search', 'graphql'];
 const planNames = {lite: 'Lite', pro: 'Pro', max: 'Max'};
 const planWindows = [['five_hour', '5-hour quota'], ['weekly', 'Weekly quota'], ['monthly_tools', 'Monthly tool calls']];
+const goWindows = [['five_hour', '5-hour limit'], ['weekly', 'Weekly limit'], ['monthly', 'Monthly limit']];
 
-function LimitRow({ label, used, total, remaining, reset, note, title, ariaLabel = label }) {
+function LimitRow({ label, used, total, remaining, percentage, reset, note, title, ariaLabel = label }) {
   const max = Number(total) || 0;
   const value = Number.isFinite(used) ? used : Math.max(0, max - (Number(remaining) || 0));
-  const percent = max ? Math.min(100, (value / max) * 100) : 0;
+  const reported = Number.isFinite(Number(percentage)) ? Math.max(0, Math.min(100, Number(percentage))) : null;
+  const percent = max ? Math.min(100, (value / max) * 100) : reported || 0;
   const tone = percent >= 90 ? 'danger' : percent >= 70 ? 'warning' : 'info';
   return <div className="limit-row" title={title}>
     <span className="limit-label">{label}</span>
     <div className="limit-progress">
-      {max > 0 && <ProgressBar size="small" value={value} valueMax={max} data-color={tone} aria-label={ariaLabel}/>}
+      {(max > 0 || reported !== null) && <ProgressBar size="small" value={max > 0 ? value : reported} valueMax={max > 0 ? max : 100} data-color={tone} aria-label={ariaLabel}/>}
     </div>
     <span className="limit-detail">
-      {max > 0 ? `${percent.toFixed(0)}% · ${value.toLocaleString()} / ${max.toLocaleString()}` : 'No limit reported'}
+      {max > 0 ? `${percent.toFixed(0)}% · ${value.toLocaleString()} / ${max.toLocaleString()}`
+        : reported !== null ? `${percent.toFixed(0)}% used` : 'No limit reported'}
       {reset ? <> · resets <Timestamp value={reset}/></> : null}
       {note ? ` · ${note}` : null}
     </span>
   </div>;
 }
 
-function Limits({ github, zai }) {
+function Limits({ github, zai, opencodeGo }) {
   const resources = github?.resources && typeof github.resources === 'object' ? github.resources : {};
   const core = resources.core;
   const limits = zai?.limits && typeof zai.limits === 'object' ? zai.limits : {};
   const zaiRows = planWindows.filter(([key]) => limits[key]);
   const hasZai = zaiRows.length > 0 || zai?.error;
-  if (!core && !hasZai) return null;
+  const goLimits = opencodeGo?.limits && typeof opencodeGo.limits === 'object' ? opencodeGo.limits : {};
+  const goRows = goWindows.filter(([key]) => goLimits[key]);
+  const hasGo = goRows.length > 0 || opencodeGo?.error;
+  if (!core && !hasZai && !hasGo) return null;
   const level = zai?.plan?.level;
   const plan = level ? `${planNames[String(level).toLowerCase()] || level} plan` : 'Coding Plan';
   const detail = rateOrder.filter(name => resources[name]).map(name => {
@@ -502,9 +509,24 @@ function Limits({ github, zai }) {
         {zaiRows.length > 0 && <div className="limits-rows">{zaiRows.map(([key]) => {
           const item = limits[key];
           return <LimitRow key={key} label={item.label} used={item.used} total={item.total}
-            remaining={item.remaining} reset={item.reset} ariaLabel={`Z.AI ${item.label}`}/>;
+            remaining={item.remaining} percentage={item.percentage} reset={item.reset} ariaLabel={`Z.AI ${item.label}`}/>;
         })}</div>}
         {zai.error && <BodyShort size="small" role="alert">{zai.error}{zai.source === 'live' ? ' Showing the last successful sample.' : ''}</BodyShort>}
+      </div>
+    </section>}
+    {hasGo && <section className="limits-group" aria-label="OpenCode Go limits">
+      <div className="limits-heading">
+        <span>OpenCode Go</span>
+        <small>{opencodeGo.updated_at ? <>sampled <Timestamp value={opencodeGo.updated_at * 1000}/></> : null}</small>
+      </div>
+      <div className="limits-body">
+        {goRows.length > 0 && <div className="limits-rows">{goRows.map(([key]) => {
+          const item = goLimits[key];
+          return <LimitRow key={key} label={item.label} percentage={item.percentage}
+            reset={item.reset} note={item.status === 'rate-limited' ? 'rate limited' : null}
+            ariaLabel={`OpenCode Go ${item.label}`}/>;
+        })}</div>}
+        {opencodeGo.error && <BodyShort size="small" role="alert">{opencodeGo.error}{opencodeGo.source === 'live' ? ' Showing the last successful sample.' : ''}</BodyShort>}
       </div>
     </section>}
   </section>;
@@ -573,17 +595,21 @@ function Desk() {
         <Accordion.Item>
           <Accordion.Header>Settings</Accordion.Header>
           <Accordion.Content>
-            <BodyShort className="muted settings-summary">Scanner stages, models, patch settings and GitHub access. Set once and leave.</BodyShort>
-            <Panel title="Model providers" description="Provider keys stay in ~/.config/tokens-4-patches/.env, which only the scanner and the patch worker read. This dashboard never receives them."><ModelProviderStatus/></Panel>
+            <BodyShort className="muted settings-summary">Entrypoint keys, scanner stages, models, patch settings and GitHub access. Set once and leave.</BodyShort>
+            <details className="settings-toggle provider-keys-toggle">
+              <summary>Entrypoint keys</summary>
+              <BodyShort className="muted provider-keys-intro">OpenRouter, the Z.AI Coding Plan and OpenCode Go. A key from the environment or <code>.env</code> wins; keys saved here live in the app database and are only read by the scanner and patch worker.</BodyShort>
+              <ProviderKeys items={data.providers} billing={data.provider_billing} change={refresh} busy={busy}/>
+            </details>
             <Panel title="Scanner stages"><ModelCatalogStatus/><StageCards profile={data.stages} busy={busy} change={refresh}/>
-              {data.stages && <div className="default-scan-model"><Heading level="3" size="small">Default scan model</Heading>
-                <ModelForm saved={data.stages.base_saved} busy={busy} change={refresh} endpoint="/api/scan-model" label="Default scan model"
-                  description={`Used by every phase that does not save a model of its own. Leave blank to use the built-in default: ${data.stages.base_default}.`}/></div>}</Panel>
+              {data.stages && <div className="default-scan-model"><Heading level="3" size="small">Default scan models</Heading>
+                <ModelForm saved={data.stages.base_saved_models || data.stages.base_saved} busy={busy} change={refresh} endpoint="/api/scan-model" label="Default scan models"
+                  description={`Tried in order for every phase that does not save models of its own. Leave blank to use the built-in default: ${data.stages.base_default}.`}/></div>}</Panel>
             <Panel title="Patch settings"><ModelCatalogStatus/><ModelForm saved={data.default_model} busy={busy} change={refresh}/></Panel>
             <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/>
           </Accordion.Content>
         </Accordion.Item>
-      </Accordion>}{!findingsPage && <Limits github={data.github_rate} zai={data.zai_usage}/>}</ModelCatalogProvider>}
+      </Accordion>}{!findingsPage && <Limits github={data.github_rate} zai={data.zai_usage} opencodeGo={data.opencode_go_usage}/>}</ModelCatalogProvider>}
   </Shell>;
 }
 createRoot(document.getElementById('root')).render(<Desk/>);

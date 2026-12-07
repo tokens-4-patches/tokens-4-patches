@@ -64,7 +64,7 @@ finish_run() {
 trap finish_run EXIT
 
 log "workspace: $work"
-log "model: $CODECOME_MODEL"
+log "models: $(printf '%s' "$CODECOME_MODELS" | tr '\n' ' ')"
 log "phases: $phases"
 if (( prepare_only )); then
   log "workspace prepared; no phase was run (--prepare-only)"
@@ -75,12 +75,37 @@ require_docker
 attempted=1
 
 for p in $phases; do
-  # Saved phase models are already provider-qualified.
-  phase_model="${phase_models[$p]:-}"
-  if [[ -n "$phase_model" ]]; then log "phase $p model: $phase_model"; else phase_model="$CODECOME_MODEL"; fi
-  require_key "$phase_model"
-  if ! CODECOME_MODEL="$phase_model" run_phase "$work" "$p"; then
-    log "phase $p failed for $slug; stopping (workspace kept for inspection)"
+  # Saved phase models are already entrypoint-qualified, in priority order.
+  read -r -a chain <<< "${phase_models[$p]:-}"
+  if (( ${#chain[@]} == 0 )); then
+    read -r -a chain <<< "$(printf '%s' "$CODECOME_MODELS" | tr '\n' ' ')"
+  fi
+  phase_ok=0 keyed=0 attempt=0
+  for phase_model in "${chain[@]}"; do
+    attempt=$((attempt + 1))
+    if ! has_key "$phase_model"; then
+      warn "phase $p: no key for $phase_model; skipping it"
+      continue
+    fi
+    keyed=1
+    log "phase $p model: $phase_model (attempt $attempt/${#chain[@]})"
+    if CODECOME_MODEL="$phase_model" run_phase "$work" "$p"; then
+      phase_ok=1
+      break
+    fi
+    if phase_limit_failure "$work" "$p"; then
+      warn "phase $p hit a provider limit on $phase_model; trying the next model"
+      continue
+    fi
+    log "phase $p failed for $slug on $phase_model (not a provider limit); stopping (workspace kept for inspection)"
+    exit 1
+  done
+  if (( phase_ok == 0 )); then
+    if (( keyed == 0 )); then
+      # Report the same actionable key error the single-model runner used.
+      require_key "${chain[0]}"
+    fi
+    log "phase $p exhausted its model chain for $slug; stopping (workspace kept for inspection)"
     exit 1
   fi
 done

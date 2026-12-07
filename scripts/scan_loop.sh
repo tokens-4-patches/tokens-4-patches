@@ -63,9 +63,11 @@ refresh_models() {
 
 refresh_usage() {
   # The review service deliberately runs without provider keys, so cache the
-  # Z.AI Coding Plan quota here for the admin dashboard to read.
+  # entrypoint quotas here for the admin dashboard to read.
   python3 "$APP/scripts/zai_usage.py" --data-root "$ROOT" >/dev/null \
     || warn "could not refresh the Z.AI plan usage (continuing)"
+  python3 "$APP/scripts/opencode_go_usage.py" --data-root "$ROOT" >/dev/null \
+    || warn "could not refresh the OpenCode Go usage (continuing)"
 }
 
 submit_step() {

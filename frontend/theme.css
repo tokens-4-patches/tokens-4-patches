@@ -187,12 +187,20 @@ body { margin: 0; }
 .phase-list { display: grid; gap: var(--ax-space-24); }
 .phase-card { min-width: 0; }
 .phase-card-settings { margin: var(--ax-space-8) 0 0 var(--ax-space-32); max-width: 55rem; min-width: 0; overflow-wrap: anywhere; }
-/* Model pickers: a provider selector next to a searchable model field. */
-.model-picker { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 var(--ax-space-12); min-width: 0; }
-.model-picker__provider { flex: 0 0 11.5rem; }
-.model-picker__model { flex: 1 1 14rem; min-width: 0; }
+/* Model pickers: a Winnow multi-select, grouped by entrypoint. */
+.model-picker { display: grid; gap: var(--ax-space-8); min-width: 0; }
+.model-picker winnow-combobox { width: 100%; }
+.model-picker__description { max-width: 72ch; }
+.model-chain-order { font-family: ui-monospace, monospace; font-size: .8125rem; overflow-wrap: anywhere; color: var(--ax-text-neutral-subtle); }
 .model-catalog-status { margin: var(--ax-space-8) 0; max-width: 72ch; }
-.model-provider-list { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--ax-space-8); max-width: 72ch; }
+.provider-keys-toggle { margin-block: var(--ax-space-8) var(--ax-space-32); }
+.provider-keys-toggle > summary { font-size: 1.125rem; }
+.provider-keys-intro { max-width: 72ch; margin: var(--ax-space-8) 0 var(--ax-space-16); }
+.provider-key-list { display: grid; gap: 0; max-width: 72ch; }
+.provider-key { display: grid; gap: var(--ax-space-8); padding-block: var(--ax-space-16); border-top: 1px solid var(--ax-border-subtle); }
+.provider-key:first-child { border-top: 0; padding-top: 0; }
+.provider-key-heading { display: grid; gap: var(--ax-space-2); }
+.provider-key .form-row { align-items: end; }
 .default-scan-model { margin-top: var(--ax-space-24); display: grid; gap: var(--ax-space-12); }
 .settings-toggle > summary { cursor: pointer; font-size: 1.25rem; font-weight: 600; padding-block: var(--ax-space-8); }
 .settings-toggle[open] > summary { margin-bottom: var(--ax-space-24); }

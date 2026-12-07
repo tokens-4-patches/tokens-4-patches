@@ -19,6 +19,7 @@ import github_credential
 import github_rate
 import model_catalog
 import model_config
+import providers
 
 from review_records import inventory, set_decision
 from serve_dashboard import STATUSES as PATCH_STATUSES
@@ -31,6 +32,7 @@ import report_stages
 import scan_request
 import scan_resume
 import target_purge
+import opencode_go_usage
 import zai_usage
 
 
@@ -40,7 +42,7 @@ LOG = logging.getLogger(__name__)
 SUBMISSION_ROUTES = frozenset({'/api/submission/preview', '/api/submission/send', '/api/submission/reconcile'})
 WRITE_ROUTES = SUBMISSION_ROUTES | {
     '/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model',
-    '/api/scan-model', '/api/report-stages', '/api/run', '/api/resume',
+    '/api/scan-model', '/api/provider-keys', '/api/provider-billing', '/api/report-stages', '/api/run', '/api/resume',
 }
 API_ROUTES = WRITE_ROUTES | {'/api/inventory', '/api/models'}
 SECTIONS = {
@@ -79,6 +81,16 @@ def read_counts(path):
             ''', tuple(labels))
             counts[table] = dict(rows)
     return counts
+
+
+def _models_body(body):
+    """Accept both the old single ``model`` field and the ordered ``models``."""
+    if not isinstance(body, dict) or not ({'models', 'model'} & set(body)):
+        raise ValueError('Missing model chain')
+    value = body.get('models', body.get('model'))
+    if value is None or isinstance(value, (bool, int, float)):
+        raise ValueError('Invalid model chain')
+    return model_config.normalize_chain(value)
 
 
 PATCH_ACTIVE_STATUSES = PATCH_STATUSES - {"pull_request_merged", "pull_request_closed", "advisory_closed"}
@@ -230,7 +242,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
             body = None
             try:
                 length = int(self.headers.get('Content-Length', 0))
-                if not 0 < length <= 4096 or self.headers.get_content_type() != 'application/json':
+                if not 0 < length <= 64 * 1024 or self.headers.get_content_type() != 'application/json':
                     raise ValueError
                 body = json.loads(self.rfile.read(length))
                 config = data_root / 'config/repos.txt'
@@ -258,13 +270,14 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     repo = body['repo']
                     if repo is not None and (not isinstance(repo, str) or repo not in parse(config.read_text())):
                         raise ValueError
-                    if not isinstance(body['model'], str):
-                        raise ValueError
-                    model_config.save(model_config.patch_model_path(repo), body['model'])
+                    model_config.save(model_config.patch_model_path(repo), _models_body(body))
                 elif self.path == '/api/scan-model':
-                    if not isinstance(body['model'], str):
-                        raise ValueError
-                    model_config.save(data_root / 'config/model.txt', body['model'])
+                    model_config.save(data_root / 'config/model.txt', _models_body(body))
+                elif self.path == '/api/provider-keys':
+                    providers.store(data_root, body['provider'], body['key'])
+                elif self.path == '/api/provider-billing':
+                    providers.store_billing(data_root, body['provider'], body.get('monthly_price_usd'),
+                                            body.get('monthly_tokens'))
                 elif self.path == '/api/visibility':
                     set_public(config, body['repo'], body['public'])
                 else:
@@ -277,7 +290,11 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 if self.path == '/api/targets':
                     return self.respond(400, b'Enter owner/name or a GitHub repository URL.', 'text/plain')
                 if self.path in ('/api/patch-model', '/api/scan-model'):
-                    return self.respond(400, b'Use provider/model, for example openrouter/author/model or zai-coding-plan/glm-5.4, or clear the field to inherit.', 'text/plain')
+                    return self.respond(400, b'Use entrypoint/model, for example openrouter/author/model, zai-coding-plan/glm-5.4 or opencode-go/deepseek-v4.1-flash, or clear the list to inherit.', 'text/plain')
+                if self.path == '/api/provider-keys':
+                    return self.respond(400, b'Enter an API key of 8 to 512 characters without whitespace.', 'text/plain')
+                if self.path == '/api/provider-billing':
+                    return self.respond(400, b'Enter a monthly price and a monthly token allowance, or clear both.', 'text/plain')
                 return self.respond(409, b'Change rejected. Refresh the list and check the current state.', 'text/plain')
             except (OSError, sqlite3.Error):
                 if isinstance(body, dict) and self.path == '/api/targets' and body.get('action') == 'delete':
@@ -313,6 +330,9 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     except (OSError, ValueError):
                         records['github_rate'] = {'source': 'unavailable', 'resources': {}}
                     records['zai_usage'] = zai_usage.read_snapshot(data_root)
+                    records['opencode_go_usage'] = opencode_go_usage.read_snapshot(data_root)
+                    records['providers'] = providers.status(data_root)
+                    records['provider_billing'] = providers.billing(data_root)
                     records['patch_jobs'] = patch_jobs(jobs)
                     payload = json.dumps(records).encode()
                 except (OSError, ValueError, sqlite3.Error):

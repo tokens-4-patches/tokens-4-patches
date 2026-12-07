@@ -14,6 +14,8 @@ load_worker_env() {
     set +a
   fi
   unset ADMIN_TOKEN
+  # Python workers resolve dashboard-saved provider keys from this data root.
+  export T4P_DATA_ROOT="$data_root"
 }
 
 # Docker group membership reaches new sessions only. An older shell reaches the

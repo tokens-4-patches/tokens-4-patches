@@ -39,6 +39,7 @@ require_docker() {
 provider_key_var() {
   case "$1" in
     zai-coding-plan/*) printf 'ZAI_API_KEY' ;;
+    opencode-go/*) printf 'OPENCODE_API_KEY' ;;
     *) printf 'OPENROUTER_API_KEY' ;;
   esac
 }
@@ -47,16 +48,34 @@ if [[ -n "${ZAI_API_KEY:-}" ]]; then
   export ZHIPU_API_KEY="$ZAI_API_KEY"
 fi
 
-# Fail before anything is spent when the key for a model's provider is missing.
+# The dashboard can save keys in the app's SQLite database. Put those into the
+# harness environment too; values already in the environment are never replaced.
+if ! _saved_keys="$(python3 "$APP/scripts/providers.py" --data-root "$ROOT" --sh 2>/dev/null)"; then
+  warn "could not load provider keys saved in the dashboard"
+elif [[ -n "$_saved_keys" ]]; then
+  eval "$_saved_keys"
+fi
+unset _saved_keys
+
+# Fail before anything is spent when the key for a model's entrypoint is missing.
+has_key() {
+  case "$1" in
+    zai-coding-plan/*) [[ -n "${ZAI_API_KEY:-}" || -n "${ZHIPU_API_KEY:-}" ]] ;;
+    opencode-go/*) [[ -n "${OPENCODE_API_KEY:-}" ]] ;;
+    *) [[ -n "${OPENROUTER_API_KEY:-}" ]] ;;
+  esac
+}
+
 require_key() {
   local name
   name="$(provider_key_var "$1")"
-  [[ -n "${!name:-}" ]] || die "$name is not set for model $1; add it to ${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env" "$UNAVAILABLE"
+  has_key "$1" || die "$name is not set for model $1; add it in the dashboard or to ${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env" "$UNAVAILABLE"
 }
 
-# One model for every phase unless a phase model is saved. The model module
-# prints the provider-qualified form CodeCome expects.
-CODECOME_MODEL="${CODECOME_MODEL:-$(python3 "$APP/scripts/model_config.py" --config "$ROOT/config/model.txt" show)}"
+# One fallback chain for every phase unless a phase chain is saved. The model
+# module prints the entrypoint-qualified form CodeCome expects, one per line.
+CODECOME_MODELS="${CODECOME_MODELS:-$(python3 "$APP/scripts/model_config.py" --config "$ROOT/config/model.txt" show-chain)}"
+CODECOME_MODEL="${CODECOME_MODELS%%$'\n'*}"
 
 # CodeCome targets OpenCode 1.x (>=1.14.50), while the interactive OpenCode
 # app may be 2.x. Keep a separate 1.x binary for harness processes and put an
@@ -222,13 +241,15 @@ PY
 
 write_meta() {
   local work="$1" slug="$2"
-  python3 - "$work/meta.json" "$slug" "$CODECOME_MODEL" <<'PY'
+  python3 - "$work/meta.json" "$slug" "$CODECOME_MODELS" <<'PY'
 import datetime, json, sys
-path, slug, model = sys.argv[1:4]
+path, slug, models = sys.argv[1:4]
+models = [line for line in models.splitlines() if line.strip()]
 json.dump(
     {
         "repo": slug,
-        "model": model,
+        "model": models[0] if models else "",
+        "models": models,
         "started_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
         "host": __import__("socket").gethostname(),
     },
@@ -242,6 +263,11 @@ emit_event() {
   local work="$1" phase="$2" state="$3" code="${4:-0}"
   printf '{"ts":"%s","phase":"%s","state":"%s","exit":%s}\n' \
     "$(date -u +%FT%TZ)" "$phase" "$state" "$code" >> "$work/events.jsonl"
+}
+
+phase_limit_failure() {
+  local work="$1" phase="$2"
+  python3 "$APP/scripts/provider_limit.py" --work "$work" --phase "$phase"
 }
 
 run_phase() {

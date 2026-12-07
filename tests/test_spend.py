@@ -30,6 +30,10 @@ class SpendTest(unittest.TestCase):
                     'total': 3000, 'input': 1000, 'output': 500, 'reasoning': 100,
                     'cache': {'read': 1400, 'write': 0},
                 }),
+                ('opencode-go', 'deepseek-v4.1-flash', 0, {
+                    'total': 3000, 'input': 1000, 'output': 500, 'reasoning': 100,
+                    'cache': {'read': 1400, 'write': 0},
+                }),
                 ('other', 'ignored', 99, {'total': 1, 'input': 1, 'output': 0, 'reasoning': 0,
                                           'cache': {'read': 0, 'write': 0}}),
             ]
@@ -44,20 +48,40 @@ class SpendTest(unittest.TestCase):
     def test_subscription_usage_is_estimated_from_tokens(self):
         usage = spend.project_usage(self.db, self.workspaces)
         # OpenRouter keeps its recorded cost. Z.AI's zero recorded cost is
-        # replaced by the rough API-rate estimate above. Unknown providers are ignored.
+        # replaced by the rough API-rate estimate above. OpenCode Go has no
+        # default price, so it contributes tokens but no cost until billing is
+        # configured. Unknown providers are ignored.
         self.assertAlmostEqual(usage['owner/project']['estimated_usd'], 0.502074)
-        self.assertEqual(usage['owner/project']['tokens'], 6000)
+        self.assertEqual(usage['owner/project']['tokens'], 9000)
         self.assertAlmostEqual(spend.project_spend(self.db, self.workspaces)['owner/project'], 0.502074)
+
+    def test_a_subscription_uses_its_configured_price_and_token_allowance(self):
+        billing = {
+            'zai-coding-plan': {'monthly_price_usd': 10.0, 'monthly_tokens': 1_000_000},
+            'opencode-go': {'monthly_price_usd': 12.0, 'monthly_tokens': 2_000_000},
+        }
+        usage = spend.project_usage(self.db, self.workspaces, billing)
+        # 3000 * 10/1e6 + 3000 * 12/2e6 + the OpenRouter recorded cost.
+        self.assertAlmostEqual(usage['owner/project']['estimated_usd'], 0.5 + 0.03 + 0.018)
+        self.assertEqual(usage['owner/project']['tokens'], 9000)
+        history = spend.usage_history({self.db: self.workspaces}, billing)
+        self.assertAlmostEqual(history['totals']['estimated_usd'], 0.548)
+        # The token counts stay the stable metric even when the formula changes.
+        self.assertEqual(history['totals']['tokens'], 9000)
 
     def test_usage_history_has_models_and_tokens_without_paths_or_messages(self):
         history = spend.usage_history({self.db: self.workspaces})
-        self.assertEqual(history['totals']['tokens'], 6000)
+        self.assertEqual(history['totals']['tokens'], 9000)
         self.assertAlmostEqual(history['totals']['estimated_usd'], 0.502074)
         self.assertEqual([model['id'] for model in history['models']],
-                         ['openrouter/vendor/model', 'zai-coding-plan/glm-5.3-flash'])
+                         ['opencode-go/deepseek-v4.1-flash', 'openrouter/vendor/model',
+                          'zai-coding-plan/glm-5.3-flash'])
+        self.assertEqual({model['entrypoint'] for model in history['models']},
+                         {'openrouter', 'opencode-go', 'zai-coding-plan'})
         self.assertTrue(history['points'])
         self.assertEqual({point['model'] for point in history['points']},
-                         {'openrouter/vendor/model', 'zai-coding-plan/glm-5.3-flash'})
+                         {'openrouter/vendor/model', 'opencode-go/deepseek-v4.1-flash',
+                          'zai-coding-plan/glm-5.3-flash'})
         rendered = json.dumps(history)
         self.assertNotIn(str(self.work), rendered)
         self.assertNotIn('do not expose', rendered)

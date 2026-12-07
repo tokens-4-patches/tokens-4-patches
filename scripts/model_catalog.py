@@ -39,6 +39,7 @@ MAX_RESPONSE = 8 * 1024 * 1024
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/models"
 ZAI_URL = "https://api.z.ai/api/coding/paas/v4/models"
+OPENCODE_GO_URL = "https://opencode.ai/inference/go/v1/models"
 
 
 class CatalogError(RuntimeError):
@@ -142,6 +143,22 @@ def _zai(payload) -> list[dict]:
     return models
 
 
+def _opencode_go(payload) -> list[dict]:
+    data = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(data, list):
+        raise ValueError("invalid response")
+    models, seen = [], set()
+    for entry in data:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            continue
+        model_id = entry["id"].strip()
+        if not providers.valid_model("opencode-go", model_id) or model_id in seen:
+            continue
+        models.append(_named(model_id, entry.get("name")))
+        seen.add(model_id)
+    return models
+
+
 def fetch_openrouter(key: str = "") -> list[dict]:
     """OpenRouter's public catalog; the key is optional."""
     try:
@@ -160,6 +177,14 @@ def fetch_zai(key: str) -> list[dict]:
         raise CatalogError("Z.AI returned an unexpected model list.") from None
 
 
+def fetch_opencode_go(key: str = "") -> list[dict]:
+    """OpenCode Go's public catalog; a key narrows it to the workspace's plan."""
+    try:
+        return _opencode_go(_get(OPENCODE_GO_URL, key))
+    except ValueError:
+        raise CatalogError("OpenCode Go returned an unexpected model list.") from None
+
+
 def default_configured() -> dict[str, Callable[[], bool]]:
     """Whether each provider's key is in the environment."""
     return {provider_id: (lambda provider=provider: providers.configured(provider))
@@ -174,6 +199,7 @@ def default_fetchers() -> dict[str, Callable[[], list[dict]]]:
     return {
         "openrouter": lambda: fetch_openrouter(read("openrouter")),
         "zai-coding-plan": lambda: fetch_zai(read("zai-coding-plan")),
+        "opencode-go": lambda: fetch_opencode_go(read("opencode-go")),
     }
 
 

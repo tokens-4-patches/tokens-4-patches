@@ -27,7 +27,7 @@ TOKEN_PRICES = {
 }
 HOUR = 3600
 DAY = 86400
-BILLED_PROVIDERS = frozenset(TOKEN_PRICES) | {'openrouter'}
+BILLED_PROVIDERS = frozenset(TOKEN_PRICES) | {'openrouter', 'opencode-go'}
 
 
 def _count(value) -> int:
@@ -61,9 +61,23 @@ def _usage(data) -> dict[str, int]:
     return parts
 
 
-def _cost(provider: str, recorded, usage: dict[str, int]) -> Decimal:
+def _subscription_cost(provider: str, usage: dict[str, int], billing) -> Decimal | None:
+    plan = billing.get(provider) if isinstance(billing, dict) else None
+    if not isinstance(plan, dict):
+        return None
+    price = _recorded(plan.get('monthly_price_usd'))
+    tokens = _count(plan.get('monthly_tokens'))
+    if price is None or tokens <= 0:
+        return None
+    return Decimal(usage['total']) * price / Decimal(tokens)
+
+
+def _cost(provider: str, recorded, usage: dict[str, int], billing=None) -> Decimal:
     if provider == 'openrouter':
         return recorded if recorded is not None else Decimal(0)
+    subscription = _subscription_cost(provider, usage, billing)
+    if subscription is not None:
+        return subscription
     if recorded is not None and recorded > 0:
         return recorded
     prices = TOKEN_PRICES.get(provider)
@@ -104,16 +118,16 @@ def _rows(db: Path, workspaces: dict[str, str]):
     return result
 
 
-def _message(data, provider: str):
+def _message(data, provider: str, billing=None):
     usage = _usage(data)
     recorded = _recorded(data.get('cost'))
-    cost = _cost(provider, recorded, usage)
+    cost = _cost(provider, recorded, usage, billing)
     if usage['total'] == 0 and cost == 0:
         return None
     return usage, cost
 
 
-def project_usage(db: Path, workspaces: dict[str, str]):
+def project_usage(db: Path, workspaces: dict[str, str], billing=None):
     """Estimate each workspace's cost and token use; None means unavailable."""
     try:
         rows = _rows(db, workspaces)
@@ -122,7 +136,7 @@ def project_usage(db: Path, workspaces: dict[str, str]):
     totals = defaultdict(lambda: {'cost': Decimal(0), 'tokens': 0})
     for repo, data in rows:
         provider = data['providerID']
-        parsed = _message(data, provider)
+        parsed = _message(data, provider, billing)
         if parsed is None:
             continue
         usage, cost = parsed
@@ -132,22 +146,22 @@ def project_usage(db: Path, workspaces: dict[str, str]):
             for repo, item in totals.items()}
 
 
-def project_spend(db: Path, workspaces: dict[str, str]) -> dict[str, float] | None:
+def project_spend(db: Path, workspaces: dict[str, str], billing=None) -> dict[str, float] | None:
     """Sum each assistant message once, including child sessions, by workspace.
 
     None means the database is unavailable or incompatible, not zero spend.
     Only exact workspace directories are attributed; unrelated sessions are ignored.
     """
-    usage = project_usage(db, workspaces)
+    usage = project_usage(db, workspaces, billing)
     if usage is None:
         return None
     return {repo: item['estimated_usd'] for repo, item in usage.items()}
 
 
-def combined_usage(sources: dict[Path, dict[str, str]]):
+def combined_usage(sources: dict[Path, dict[str, str]], billing=None):
     totals = defaultdict(lambda: {'cost': Decimal(0), 'tokens': 0})
     for db, workspaces in sources.items():
-        amounts = project_usage(db, workspaces)
+        amounts = project_usage(db, workspaces, billing)
         if amounts is None:
             return None
         for repo, item in amounts.items():
@@ -157,8 +171,8 @@ def combined_usage(sources: dict[Path, dict[str, str]]):
             for repo, item in totals.items()} if sources else None
 
 
-def combined_spend(sources: dict[Path, dict[str, str]]) -> dict[str, float] | None:
-    usage = combined_usage(sources)
+def combined_spend(sources: dict[Path, dict[str, str]], billing=None) -> dict[str, float] | None:
+    usage = combined_usage(sources, billing)
     if usage is None:
         return None
     return {repo: item['estimated_usd'] for repo, item in usage.items()}
@@ -182,7 +196,7 @@ def _bucket_seconds(span: int) -> int:
     return 30 * DAY
 
 
-def usage_history(sources: dict[Path, dict[str, str]]):
+def usage_history(sources: dict[Path, dict[str, str]], billing=None):
     """Build a public, per-model token and estimated-cost time series.
 
     Only model IDs, bucket timestamps, token counts and estimated costs leave
@@ -200,7 +214,7 @@ def usage_history(sources: dict[Path, dict[str, str]]):
             provider, model = data['providerID'], data.get('modelID')
             if not isinstance(model, str) or not model:
                 continue
-            parsed = _message(data, provider)
+            parsed = _message(data, provider, billing)
             if parsed is None:
                 continue
             when = data.get('time')
@@ -209,7 +223,7 @@ def usage_history(sources: dict[Path, dict[str, str]]):
                 continue
             ts = int(created) // 1000
             model_id = f'{provider}/{model}'
-            models[model_id] = {'id': model_id, 'provider': provider, 'model': model}
+            models[model_id] = {'id': model_id, 'entrypoint': provider, 'provider': provider, 'model': model}
             events.append((ts, model_id, parsed[0], parsed[1]))
     if not events:
         return {'bucket_seconds': HOUR, 'start': None, 'end': None,

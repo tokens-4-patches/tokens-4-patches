@@ -48,7 +48,7 @@ stage=$(mktemp -d "$root/.frontend-build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/frontend"
 cp package.json package-lock.json "$stage/"
-cp frontend/*.{jsx,css} "$stage/frontend/"
+cp -R frontend/. "$stage/frontend/"
 (
   cd "$stage"
   npm ci --include=dev --include=optional --ignore-scripts --no-audit --no-fund --prefer-offline

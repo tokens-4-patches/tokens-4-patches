@@ -211,7 +211,7 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(post('/api/report-stages', repo=None, field='interval_minutes', value=1440), 200)
         self.assertEqual(inventory()['stages']['run'], {'enabled': True, 'interval_minutes': 1440})
         self.assertEqual(post('/api/report-stages', repo='owner/project', field='phase_model', value={'phase': '2', 'model': 'vendor/x'}), 200)
-        self.assertEqual(inventory()['stages']['targets']['owner/project']['models'], {'2': 'openrouter/vendor/x'})
+        self.assertEqual(inventory()['stages']['targets']['owner/project']['models'], {'2': ['openrouter/vendor/x']})
         config = root / 'config/repos.txt'
         self.assertEqual(post('/api/targets', repo='https://github.com/acme/new.git', action='add'), 200)
         self.assertEqual(post('/api/targets', repo='Acme/New', action='add'), 200)
@@ -293,7 +293,8 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual((five['used'], five['total'], five['percentage']), (165, 2000, 8.2))
         self.assertEqual(data['zai_usage']['plan']['level'], 'lite')
         self.assertEqual(data['zai_usage']['updated_at'], 1796599591)
-        self.assertNotIn('ZAI_API_KEY', json.dumps(data))
+        # Entrypoint names are public status, but a key value never is.
+        self.assertNotIn('secret', json.dumps(data))
 
     def start_admin(self, root, token='test-key', **options):
         """Serve the private dashboard for ``root``; later requests go to it."""
@@ -315,8 +316,11 @@ class FindingsReviewTest(unittest.TestCase):
         def post(path, **body):
             return self.request('POST', path, headers, json.dumps(body))[0]
 
+        def inventory():
+            return json.loads(self.request(route='/api/inventory', headers=headers)[2])
+
         def stages():
-            return json.loads(self.request(route='/api/inventory', headers=headers)[2])['stages']
+            return inventory()['stages']
 
         # The default scan model is saved for the scanner, not for the patch worker.
         self.assertEqual(post('/api/scan-model', model='openrouter/vendor/scan'), 200)
@@ -331,6 +335,23 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(post('/api/scan-model', model=''), 200)
         self.assertFalse((root / 'config/model.txt').exists())
         self.assertEqual((stages()['base'], stages()['base_saved']), (stages()['base_default'], ''))
+        # Entrypoint keys saved in the dashboard live in the same SQLite database.
+        secret = 'oc_sk_test_0123456789'
+        self.assertEqual(post('/api/provider-keys', provider='opencode-go', key=secret), 200)
+        saved = {item['id']: item for item in inventory()['providers']}
+        self.assertEqual((saved['opencode-go']['source'], saved['opencode-go']['configured']), ('database', True))
+        self.assertNotIn(secret, json.dumps(inventory()))
+        self.assertEqual(post('/api/provider-keys', provider='nope', key=secret), 400)
+        self.assertEqual(post('/api/provider-keys', provider='opencode-go', key='bad key with spaces'), 400)
+        self.assertEqual(post('/api/provider-keys', provider='opencode-go', key=None), 200)
+        self.assertEqual({item['id']: item['source'] for item in inventory()['providers']}['opencode-go'], 'missing')
+        self.assertEqual(post('/api/provider-billing', provider='opencode-go', monthly_price_usd=10,
+                              monthly_tokens=500_000_000), 200)
+        self.assertEqual(inventory()['provider_billing'],
+                         {'opencode-go': {'monthly_price_usd': 10.0, 'monthly_tokens': 500_000_000}})
+        self.assertEqual(post('/api/provider-billing', provider='opencode-go', monthly_price_usd=None,
+                              monthly_tokens=None), 200)
+        self.assertEqual(inventory()['provider_billing'], {})
         # This service holds no provider key, so it only reads the list the scanner saved.
         self.assertEqual(self.request(route='/api/models')[0], 401)
         self.assertEqual(json.loads(self.request(route='/api/models', headers=headers)[2]), {'providers': {}})

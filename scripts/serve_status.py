@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlparse
 
 from collect_status import read_json, runner_lock_held
 from repo_config import normalize, parse
+import providers
 from spend import DEFAULT_DB, combined_spend, total_project_spend, usage_history
 import target_visibility
 
@@ -129,14 +130,14 @@ def project_sources(runs_dir: Path, db: Path, state: Path, jobs: Path):
 
 def project_activity(runs_dir: Path, db: Path, state: Path, jobs: Path):
     running, sources = project_sources(runs_dir, db, state, jobs)
-    return running, combined_spend(sources)
+    return running, combined_spend(sources, providers.billing(state.parent))
 
 
 def usage_status(runs_dir: Path, db: Path = DEFAULT_DB, state: Path | None = None,
                  jobs: Path | None = None):
     state = state if state is not None else runs_dir.parent / 'state'
     _, sources = project_sources(runs_dir, db, state, jobs if jobs is not None else state)
-    return usage_history(sources)
+    return usage_history(sources, providers.billing(state.parent))
 
 
 def public_status(runs_dir: Path, db: Path = DEFAULT_DB, config: Path = DEFAULT_CONFIG,

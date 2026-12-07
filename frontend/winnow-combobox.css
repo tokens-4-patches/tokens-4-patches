@@ -1,0 +1,505 @@
+/**
+ * Winnow combobox styles
+ * ========================
+ *
+ * Plain CSS, no preprocessor.
+ *
+ * ## Theming
+ *
+ * Everything visual is a custom property, and the whole file lives in
+ * `@layer winnow`. That combination is the theming API:
+ *
+ *   - Because the library is *layered*, any of your CSS that is not in a layer
+ *     wins over it automatically, in any load order, with no
+ *     specificity fights and no `!important`.
+ *   - If you would rather work inside the layer, declare it again after
+ *     importing Winnow: `@layer winnow { … }`. Later in the same layer wins.
+ *   - The intended surface is the tokens. Overriding `.wn-*` classes works but
+ *     is not the supported API.
+ *
+ * ## Modes
+ *
+ * Colour tokens use `light-dark()`, and `:root` sets `color-scheme: light
+ * dark`. That means one declaration flips a whole subtree:
+ *
+ *   .dark-section { color-scheme: dark; }
+ *
+ * and native controls and scrollbars follow, because those read `color-scheme`
+ * too. No duplicated token blocks, no `[data-theme]` attribute to maintain.
+ *
+ * ## State
+ *
+ * State lives on `data-*` attributes, so CSS, tests and devtools all read the
+ * same truth:
+ *
+ *   .wn-control[data-open]        popup is showing
+ *   .wn-control[data-loading]     a request is scheduled or in flight
+ *   .wn-control[data-multiple]    multi-select mode
+ *   .wn-option[data-active]       the virtually focused option (keyboard)
+ *   .wn-option[data-selected]     an option that is currently chosen
+ */
+
+@layer winnow {
+  :root {
+    color-scheme: light dark;
+
+    --wn-font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+
+    /* Every pair below is verified by test/contrast.test.mjs against WCAG AA. */
+    --wn-color-text: light-dark(#1a1a1a, #f4f5f7);
+    --wn-color-text-muted: light-dark(#5b6169, #b7bcc4);
+    --wn-color-surface: light-dark(#ffffff, #1b1e24);
+    --wn-color-surface-sunken: light-dark(#f2f4f7, #262b33);
+    --wn-color-hover: light-dark(#eceff4, #2e343d);
+    --wn-color-border: light-dark(#737a85, #6f757e);
+    --wn-color-border-strong: light-dark(#1a1a1a, #f4f5f7);
+    --wn-color-divider: light-dark(#dfe3e9, #333a44);
+    --wn-color-focus: light-dark(#0b5cad, #93c5fd);
+    --wn-color-accent: light-dark(#0b5cad, #93c5fd);
+    --wn-color-accent-text: light-dark(#ffffff, #10131a);
+    --wn-color-match: light-dark(#ffe08a, #6b5620);
+    --wn-color-danger: light-dark(#b3261e, #ff9c92);
+    --wn-shadow-popover: 0 12px 32px -8px light-dark(rgb(15 23 42 / 28%), rgb(0 0 0 / 55%)),
+      0 2px 8px light-dark(rgb(15 23 42 / 10%), rgb(0 0 0 / 30%));
+
+    --wn-radius-sm: 5px;
+    --wn-radius-md: 9px;
+    --wn-space-1: 4px;
+    --wn-space-2: 8px;
+    --wn-space-3: 12px;
+    --wn-space-4: 16px;
+
+    --wn-control-min-height: 44px;
+    --wn-target-min: 32px;
+    --wn-popover-max-height: 320px;
+    --wn-option-padding-block: 9px;
+    --wn-option-padding-inline: 12px;
+  }
+
+  winnow-combobox {
+    display: block;
+    font-family: var(--wn-font);
+    color: var(--wn-color-text);
+  }
+
+  /* ---------------------------------------------------------------- field */
+
+  .wn-label {
+    display: block;
+    margin-block-end: 6px;
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--wn-color-text);
+  }
+
+  .wn-control {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--wn-space-1);
+    box-sizing: border-box;
+    min-height: var(--wn-control-min-height);
+    padding: var(--wn-space-1) var(--wn-space-1) var(--wn-space-1) var(--wn-space-3);
+    background: var(--wn-color-surface);
+    border: 1px solid var(--wn-color-border);
+    border-radius: var(--wn-radius-md);
+  }
+
+  .wn-control:focus-within {
+    border-color: var(--wn-color-focus);
+    outline: 2px solid var(--wn-color-focus);
+    outline-offset: 1px;
+  }
+
+  .wn-input {
+    flex: 1 1 8ch;
+    min-width: 6ch;
+    align-self: stretch;
+    margin: 0;
+    padding: var(--wn-space-2) 2px;
+    border: 0;
+    background: transparent;
+    color: var(--wn-color-text);
+    font: inherit;
+    line-height: 1.4;
+  }
+
+  .wn-input:focus {
+    outline: none; /* the ring is drawn on .wn-control:focus-within */
+  }
+
+  .wn-input::placeholder {
+    color: var(--wn-color-text-muted);
+    opacity: 1; /* Firefox dims placeholders by default */
+  }
+
+  .wn-input:disabled {
+    color: var(--wn-color-text-muted);
+  }
+
+  /* ------------------------------------------------------ icon buttons */
+
+  .wn-toggle,
+  .wn-clear {
+    display: grid;
+    place-items: center;
+    flex: none;
+    box-sizing: border-box;
+    inline-size: var(--wn-target-min);
+    block-size: var(--wn-target-min);
+    padding: 0;
+    border: 0;
+    border-radius: var(--wn-radius-sm);
+    background: transparent;
+    color: var(--wn-color-text-muted);
+    cursor: pointer;
+  }
+
+  .wn-toggle svg {
+    inline-size: 16px;
+    block-size: 16px;
+  }
+
+  .wn-clear svg {
+    inline-size: 12px;
+    block-size: 12px;
+  }
+
+  .wn-toggle:hover,
+  .wn-clear:hover {
+    background: var(--wn-color-hover);
+    color: var(--wn-color-text);
+  }
+
+  .wn-toggle:focus-visible,
+  .wn-clear:focus-visible {
+    outline: 2px solid var(--wn-color-focus);
+    outline-offset: 1px;
+  }
+
+  .wn-toggle:disabled,
+  .wn-clear:disabled {
+    color: var(--wn-color-border);
+    cursor: default;
+  }
+
+  /* ------------------------------------------------------------ locked */
+  /*
+   * A value the user cannot change is still information. WCAG exempts
+   * inactive controls from the contrast rules (1.4.3, 1.4.11), but that is
+   * permission to be unreadable, not a reason to be: the value stays at a
+   * readable colour and the state is carried by the sunken surface, the muted
+   * label and the padlock. The docs recommend `readonly` over `disabled` when
+   * the value must be read.
+   */
+
+  .wn-control[data-disabled="true"] {
+    background: var(--wn-color-surface-sunken);
+  }
+
+  .wn-control[data-readonly="true"] {
+    cursor: default;
+  }
+
+  .wn-lock {
+    display: grid;
+    place-items: center;
+    flex: none;
+    box-sizing: border-box;
+    inline-size: var(--wn-target-min);
+    block-size: var(--wn-target-min);
+    color: var(--wn-color-text-muted);
+  }
+
+  .wn-lock svg {
+    inline-size: 16px;
+    block-size: 16px;
+  }
+
+  /* `hidden` must win over `display: grid` / `display: flex`. */
+  .wn-clear[hidden],
+  .wn-chips[hidden],
+  .wn-toggle[hidden],
+  .wn-lock[hidden] {
+    display: none;
+  }
+
+  /* ---------------------------------------------------------------- chips */
+
+  /* The chips container is a `div[role="list"]`, not a `ul`, so a host page's
+     bare `ul`/`li` rules cannot reach it. See `src/winnow-combobox.js`. */
+  .wn-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 2px 0;
+    padding: 0;
+  }
+
+  .wn-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    max-inline-size: 100%;
+    padding-inline-start: var(--wn-space-3);
+    background: var(--wn-color-surface-sunken);
+    border: 1px solid var(--wn-color-border);
+    border-radius: 999px;
+    font-size: 0.875rem;
+    color: var(--wn-color-text);
+  }
+
+  .wn-chip__label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .wn-chip__remove {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    inline-size: 26px;
+    block-size: 26px;
+    margin: 3px 3px 3px 0;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .wn-chip__remove svg {
+    inline-size: 11px;
+    block-size: 11px;
+  }
+
+  .wn-chip__remove:hover {
+    background: var(--wn-color-hover);
+  }
+
+  .wn-chip__remove:focus-visible {
+    outline: 2px solid var(--wn-color-focus);
+    outline-offset: -2px;
+  }
+
+  /* ---------------------------------------------------------------- popup */
+
+  .wn-popover {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    /* The UA stylesheet styles every `[popover]` like a dialog, with
+       `color: CanvasText` and `background-color: Canvas`. CanvasText is pure
+       black in light mode, which would quietly ignore the theme, so both are
+       set explicitly here. Do not remove them. */
+    color: var(--wn-color-text);
+    background: var(--wn-color-surface);
+    border: 1px solid var(--wn-color-border);
+    border-radius: var(--wn-radius-md);
+    box-shadow: var(--wn-shadow-popover);
+    max-height: var(--wn-popover-max-height);
+  }
+
+  .wn-popover[data-open="false"] {
+    display: none;
+  }
+
+  /* Fallback when the Popover API is unavailable: an ordinary absolute box
+     instead of a top-layer element. */
+  winnow-combobox.wn-no-popover {
+    position: relative;
+  }
+
+  winnow-combobox.wn-no-popover .wn-popover {
+    position: absolute;
+    inset-inline: 0;
+    top: calc(100% + 4px);
+    inset-block-end: auto;
+  }
+
+  .wn-listbox {
+    padding: 6px;
+  }
+
+  /* --------------------------------------------------------------- groups */
+
+  .wn-group + .wn-group {
+    margin-block-start: 4px;
+    padding-block-start: 4px;
+    border-block-start: 1px solid var(--wn-color-divider);
+  }
+
+  .wn-group__label {
+    padding: var(--wn-space-2) var(--wn-option-padding-inline) var(--wn-space-1);
+    color: var(--wn-color-text-muted);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  /* -------------------------------------------------------------- options */
+
+  .wn-option {
+    position: relative;
+    padding: var(--wn-option-padding-block) var(--wn-option-padding-inline);
+    /* Room for the selected tick, so a long label cannot run underneath it. */
+    padding-inline-end: 34px;
+    border-radius: var(--wn-radius-sm);
+    cursor: pointer;
+    line-height: 1.4;
+  }
+
+  /* Hover is a pointer affordance only: it must not move the virtual focus,
+     or moving the mouse would steal the keyboard's place. */
+  .wn-option:hover {
+    background: var(--wn-color-hover);
+  }
+
+  .wn-option[data-active="true"] {
+    background: var(--wn-color-accent);
+    color: var(--wn-color-accent-text);
+  }
+
+  .wn-option[data-selected="true"]::after {
+    content: "✓";
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-end: 11px;
+    transform: translateY(-50%);
+    font-size: 0.9rem;
+  }
+
+  .wn-option[aria-disabled="true"] {
+    color: var(--wn-color-text-muted);
+    cursor: not-allowed;
+    text-decoration: line-through;
+  }
+
+  .wn-option__description {
+    display: block;
+    margin-block-start: 1px;
+    color: var(--wn-color-text-muted);
+    font-size: 0.875rem;
+  }
+
+  .wn-option[data-active="true"] .wn-option__description {
+    color: inherit;
+  }
+
+  .wn-match {
+    background: var(--wn-color-match);
+    color: var(--wn-color-text);
+    border-radius: 3px;
+    padding: 0 1px;
+  }
+
+  .wn-option[data-active="true"] .wn-match {
+    background: transparent;
+    color: inherit;
+    text-decoration: underline;
+  }
+
+  .wn-option--add {
+    margin-block-start: 4px;
+    border-block-start: 1px dashed var(--wn-color-divider);
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+    font-weight: 600;
+  }
+
+  /* ------------------------------------------------------------ status */
+
+  .wn-status {
+    display: flex;
+    align-items: center;
+    gap: var(--wn-space-2);
+    padding: var(--wn-space-3) var(--wn-option-padding-inline);
+    color: var(--wn-color-text-muted);
+  }
+
+  .wn-status--error {
+    color: var(--wn-color-danger);
+  }
+
+  .wn-spinner {
+    flex: none;
+    inline-size: 16px;
+    block-size: 16px;
+    border: 2px solid var(--wn-color-border);
+    border-block-start-color: var(--wn-color-accent);
+    border-radius: 50%;
+    animation: wn-spin 0.8s linear infinite;
+  }
+
+  @keyframes wn-spin {
+    to {
+      transform: rotate(1turn);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .wn-spinner {
+      animation: none;
+    }
+  }
+
+  .wn-retry {
+    margin-inline-start: auto;
+    padding: var(--wn-space-1) var(--wn-space-2);
+    border: 1px solid currentColor;
+    border-radius: var(--wn-radius-sm);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  /* --------------------------------------------------------- live region */
+
+  .wn-live {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* -------------------------------------------------------- forced colors */
+
+  @media (forced-colors: active) {
+    .wn-control,
+    .wn-chip,
+    .wn-popover {
+      border-color: ButtonText;
+    }
+
+    .wn-option[data-active="true"] {
+      background: Highlight;
+      color: HighlightText;
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .wn-option[data-selected="true"]::after {
+      content: " (selected)";
+    }
+
+    .wn-match,
+    .wn-option[data-active="true"] .wn-match {
+      background: transparent;
+      color: inherit;
+      text-decoration: underline;
+    }
+  }
+}

@@ -14,8 +14,11 @@ from model_config import (  # noqa: E402
     default_path,
     describe,
     effective,
+    effective_chain,
     load,
+    load_chain,
     normalize,
+    normalize_chain,
     parse,
     patch_model,
     patch_model_path,
@@ -77,9 +80,10 @@ class ModelConfigTest(unittest.TestCase):
 
     def test_describe_reports_the_effective_model_and_its_provider(self) -> None:
         empty = describe(self.path)
-        self.assertEqual(sorted(empty), ["configured", "default", "model", "provider"])
+        self.assertEqual(sorted(empty), ["configured", "default", "model", "models", "provider"])
         self.assertFalse(empty["configured"])
         self.assertEqual((empty["model"], empty["default"], empty["provider"]), (DEFAULT, DEFAULT, "openrouter"))
+        self.assertEqual(empty["models"], [DEFAULT])
         saved = save(self.path, "zai-coding-plan/glm-5.4")
         self.assertTrue(saved["configured"])
         self.assertEqual(saved["model"], "zai-coding-plan/glm-5.4")
@@ -129,6 +133,31 @@ class ModelConfigTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     patch_model("other/repo", None)
 
+    def test_a_chain_is_an_ordered_list_and_a_single_line_is_a_one_model_chain(self) -> None:
+        self.assertEqual(normalize_chain(""), [])
+        self.assertEqual(normalize_chain("vendor/one"), ["openrouter/vendor/one"])
+        self.assertEqual(normalize_chain(["vendor/one", "zai-coding-plan/glm-5.4", "vendor/one"]),
+                         ["openrouter/vendor/one", "zai-coding-plan/glm-5.4"])
+        self.assertEqual(effective_chain([]), [DEFAULT])
+        self.assertEqual(effective_chain(["vendor/one"]), ["openrouter/vendor/one"])
+        save(self.path, ["vendor/one", "zai-coding-plan/glm-5.4"])
+        self.assertEqual(self.path.read_text(), "openrouter/vendor/one\nzai-coding-plan/glm-5.4\n")
+        self.assertEqual(load_chain(self.path), ["openrouter/vendor/one", "zai-coding-plan/glm-5.4"])
+        self.assertEqual(load(self.path), "openrouter/vendor/one")
+        self.assertEqual(describe(self.path)["models"], ["openrouter/vendor/one", "zai-coding-plan/glm-5.4"])
+        self.legacy.write_text("vendor/legacy\n")
+        self.path.unlink()
+        self.assertEqual(load_chain(self.path), ["openrouter/vendor/legacy"])
+
+    def test_patch_model_chain_uses_the_first_model_until_patch_workers_fall_back(self) -> None:
+        with patch.dict("os.environ", {"XDG_CONFIG_HOME": self.tmp.name, "OPENROUTER_MODEL": ""}):
+            default = patch_model_path()
+            default.parent.mkdir(parents=True, exist_ok=True)
+            default.write_text("vendor/one\nzai-coding-plan/glm-5.4\n")
+            from model_config import patch_models
+            self.assertEqual(patch_models("acme/web"), ["openrouter/vendor/one", "zai-coding-plan/glm-5.4"])
+            self.assertEqual(patch_model("acme/web", None), "openrouter/vendor/one")
+
     def test_command_line_sets_shows_and_resets(self) -> None:
         script = Path(__file__).resolve().parent.parent / "scripts" / "model_config.py"
 
@@ -144,7 +173,7 @@ class ModelConfigTest(unittest.TestCase):
         self.assertEqual(run("set", "bad model").returncode, 1)
         self.assertEqual(load(self.path), "zai-coding-plan/glm-5.4")
         self.assertEqual(json.loads(run("reset").stdout),
-                         {"model": DEFAULT, "configured": False, "default": DEFAULT, "provider": "openrouter"})
+                         {"model": DEFAULT, "models": [DEFAULT], "configured": False, "default": DEFAULT, "provider": "openrouter"})
         self.assertFalse(self.path.exists())
 
 

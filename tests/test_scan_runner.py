@@ -173,6 +173,43 @@ class ScanRunnerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line.split('\t') for line in self.log.read_text().splitlines()], [['openrouter/vendor/global', 'phase-1']])
 
+    def test_a_phase_chain_falls_back_only_on_a_provider_limit(self):
+        (self.root / 'config/scan-overrides.json').write_text(json.dumps(
+            {'global_phase_models': {'1': ['vendor/limit', 'vendor/ok']}}))
+        make = self.home / 'bin/make'
+        make.write_text(MAKE + """
+case "$1" in
+  phase-1)
+    if [ "${CODECOME_MODEL:-}" = "openrouter/vendor/limit" ]; then
+      mkdir -p tmp
+      if [ "${FAIL_KIND:-limit}" = "limit" ]; then
+        printf '%s\\n' '{"type":"session.error","properties":{"error":{"data":{"statusCode":429,"message":"Usage limit reached"}}}}' > "tmp/last-phase-1-$(date +%s%N).jsonl"
+      else
+        printf '%s\\n' '{"type":"session.error","properties":{"error":{"data":{"statusCode":500,"message":"tool failed"}}}}' > "tmp/last-phase-1-$(date +%s%N).jsonl"
+      fi
+      exit 2
+    fi
+    ;;
+esac
+exit 0
+""")
+        make.chmod(0o755)
+
+        result = self.run_script('scan_target.sh', 'acme/web', '1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [line.split('\t') for line in self.log.read_text().splitlines() if not line.endswith('\tinit')]
+        self.assertEqual(calls, [['openrouter/vendor/limit', 'phase-1'],
+                                 ['openrouter/vendor/ok', 'phase-1']])
+        self.assertIn('trying the next model', result.stderr)
+
+        # The same failure without a provider-limit signal stops the run.
+        self.log.write_text('')
+        result = self.run_script('scan_target.sh', 'acme/api', '1', FAIL_KIND='other')
+        self.assertEqual(result.returncode, 1)
+        calls = [line.split('\t') for line in self.log.read_text().splitlines() if not line.endswith('\tinit')]
+        self.assertEqual(calls, [['openrouter/vendor/limit', 'phase-1']])
+        self.assertIn('not a provider limit', result.stderr)
+
     def test_each_phase_runs_with_the_key_of_its_own_provider(self):
         (self.root / 'config/scan-overrides.json').write_text(json.dumps(
             {'global_phase_models': {'1': 'zai-coding-plan/glm-5.4', '2': 'openrouter/vendor/router'}}))
