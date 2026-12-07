@@ -690,6 +690,7 @@ export class WinnowCombobox extends HTMLElement {
       const option = typeof item === 'string' ? { value: item, label: item } : { ...item };
       option.value = option.value ?? option.label;
       option.label = option.label ?? String(option.value);
+      if (option.chipLabel === undefined) option.chipLabel = option.label;
       option.disabled = Boolean(option.disabled);
       if (option.keywords && !Array.isArray(option.keywords)) {
         option.keywords = String(option.keywords)
@@ -718,6 +719,7 @@ export class WinnowCombobox extends HTMLElement {
       const found = this._findOption(entry.value);
       if (found) {
         entry.label = found.label;
+        entry.chipLabel = found.chipLabel || found.label;
         entry._unresolved = false;
         changed = true;
       }
@@ -919,7 +921,7 @@ export class WinnowCombobox extends HTMLElement {
 
       const label = document.createElement('span');
       label.className = 'wn-chip__label';
-      label.textContent = entry.label;
+      label.textContent = entry.chipLabel || entry.label;
       chip.append(label);
 
       // A locked field has nothing to remove: the chip is a plain token, not a
@@ -929,7 +931,7 @@ export class WinnowCombobox extends HTMLElement {
         remove.type = 'button';
         remove.className = 'wn-chip__remove';
         remove.dataset.value = String(entry.value);
-        remove.setAttribute('aria-label', this._strings.remove(entry.label));
+        remove.setAttribute('aria-label', this._strings.remove(entry.chipLabel || entry.label));
         remove.innerHTML =
           '<svg viewBox="0 0 12 12" aria-hidden="true" focusable="false">' +
           '<path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" ' +
@@ -1289,7 +1291,7 @@ export class WinnowCombobox extends HTMLElement {
         this._selected.splice(index, 1);
         added = false;
       } else {
-        this._selected.push({ value: option.value, label: option.label });
+        this._selected.push({ value: option.value, label: option.label, chipLabel: option.chipLabel });
         added = true;
       }
 
@@ -1312,7 +1314,7 @@ export class WinnowCombobox extends HTMLElement {
       return;
     }
 
-    this._selected = [{ value: option.value, label: option.label }];
+    this._selected = [{ value: option.value, label: option.label, chipLabel: option.chipLabel }];
     this.input.value = option.label;
     this._query = option.label;
     this._queryDirty = false;
@@ -1358,8 +1360,8 @@ export class WinnowCombobox extends HTMLElement {
 
     this._selected = values.map((entry) => {
       const found = this._findOption(entry);
-      if (found) return { value: found.value, label: found.label };
-      return { value: entry, label: String(entry), _unresolved: true };
+      if (found) return { value: found.value, label: found.label, chipLabel: found.chipLabel };
+      return { value: entry, label: String(entry), chipLabel: String(entry), _unresolved: true };
     });
 
     if (!this.multiple) this._selected = this._selected.slice(0, 1);

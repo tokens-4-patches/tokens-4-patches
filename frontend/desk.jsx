@@ -6,6 +6,8 @@ import { ExternalLink, MarkdownText, Notice, PageIntro, Panel, Shell, SpendTotal
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
 import { StageCards, stageNames } from './stages';
 import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ProviderKeys, modelChain } from './models';
+import { AutosaveStatus, useAutosave } from './autosave.jsx';
+import { sortFromParam, sortParam, useListQuery } from './query';
 
 const findingsPage = location.pathname !== '/';
 const title = findingsPage ? 'Findings' : 'Admin dashboard';
@@ -254,31 +256,27 @@ function FindingDetail({ item, change, busy, request }) {
   </div>;
 }
 
-// Pick a provider, then one of its models (searched as you type) or type a model ID.
-function ModelForm({ repo = null, saved, busy, change, inherited, endpoint = '/api/patch-model', label, description }) {
+// Pick an entrypoint, then one of its models (searched as you type) or type a model ID.
+function ModelForm({ repo = null, saved, change, inherited, endpoint = '/api/patch-model', label, description }) {
   const initial = modelChain(saved);
   const [value, setValue] = useState(initial);
   useEffect(() => {setValue(modelChain(saved));}, [repo, JSON.stringify(saved)]);
   label = label || (repo ? 'Project patch model' : 'Default patch model');
-  async function save(event) {
-    event.preventDefault();
-    await change(endpoint, {repo, models: value}, `${label} saved.`);
-  }
-  return <form className="form-row" onSubmit={save}>
-    <ModelPicker className="grow" label={label} value={value} onChange={setValue}
+  const status = useAutosave(value, initial, models => change(endpoint, {repo, models}, null));
+  return <div className="model-autosave">
+    <ModelPicker label={label} value={value} onChange={setValue}
       description={description || (repo ? `Leave blank to inherit ${inherited || 'the worker default'}.` : 'Leave blank to use the worker environment or its built-in default.')}/>
-    <Button type="submit" disabled={busy || JSON.stringify(value) === JSON.stringify(initial)}>Save model</Button></form>;
+    <AutosaveStatus status={status}/>
+  </div>;
 }
 
 function ProjectSettings({ row, data, busy, change, close }) {
-  const [failed, setFailed] = useState(false);
   return <Dialog open onOpenChange={open => {if (!open) close();}}>
     <Dialog.Popup width="large">
       <Dialog.Header><Dialog.Title>Overrides for {row.repo}</Dialog.Title></Dialog.Header>
       <Dialog.Body><div className="stack">
         <StageCards profile={data.stages} repo={row.repo} change={change} busy={busy}/>
-        <ModelForm repo={row.repo} saved={row.model} inherited={data.default_model} busy={busy} change={async (...args) => {const ok = await change(...args); if (ok) close(); else setFailed(true); return ok;}}/>
-        {failed && <BodyShort role="alert">Override not saved. Check the model ID and try again.</BodyShort>}
+        <ModelForm repo={row.repo} saved={row.model} inherited={data.default_model} change={change}/>
       </div></Dialog.Body>
     </Dialog.Popup>
   </Dialog>;
@@ -323,6 +321,11 @@ function stageName(phase) {
   return name ? `Phase ${phase}: ${name}` : 'Unknown stage';
 }
 
+function phaseLabel(phase) {
+  if (!phase) return 'Preparing workspace';
+  return stageNames[Number(phase) - 1] || `Phase ${phase}`;
+}
+
 // The scanner logs a running and a done event for every phase, so the raw
 // history repeats the same instant at the end of one stage and the start of
 // the next. Collapse it to one row per stage and keep only its completion time.
@@ -340,17 +343,31 @@ function compactStages(run) {
 
 const resumePoint = run => run?.phase ? stageName(run.phase) : 'the start of the run';
 
-function Activity({ row, queued }) {
+function Activity({ row, queued, onOpen }) {
   const run = row.run;
-  if (row.running) return <span className="cell-stack">
-    <strong className="working"><span className="spinner" aria-hidden="true"/>{run ? stageName(run.phase) : 'Starting'}</strong>
-    <small className="cell-meta">{run?.state === 'running' ? 'Scanning now' : 'Preparing workspace'}</small>
-  </span>;
-  if (queued) return 'Queued';
-  if (run && ['failed', 'interrupted'].includes(run.state)) return <span className="cell-stack">
-    <strong>{runStateNames[run.state]}</strong><small className="cell-meta">{stageName(run.phase)}</small>
-  </span>;
-  return 'Idle';
+  const openable = Boolean(run || row.running || queued);
+  let content;
+  if (row.running) {
+    content = <>
+      <span className="spinner" aria-hidden="true"/>
+      <span className="activity-state">Running</span>
+      <span className="activity-detail">{phaseLabel(run?.phase)}</span>
+    </>;
+  } else if (queued) {
+    content = <span className="activity-state">Queued</span>;
+  } else if (run && ['failed', 'interrupted'].includes(run.state)) {
+    content = <>
+      <span className={`activity-dot is-${run.state}`} aria-hidden="true"/>
+      <span className="activity-state">{runStateNames[run.state]}</span>
+      <span className="activity-detail">{phaseLabel(run.phase)}</span>
+    </>;
+  } else {
+    content = <span className="activity-detail">Idle</span>;
+  }
+  return openable
+    ? <button type="button" className="activity-cell" onClick={onOpen} title="Open run details"
+        aria-label={`Open run details for ${row.repo}`}>{content}</button>
+    : <span className="activity-cell is-static">{content}</span>;
 }
 
 function RunDetails({ row, queued, busy, change, close }) {
@@ -412,24 +429,14 @@ function deletionSummary(repo, result) {
 
 const findingFilterValues = new Set(['active', 'all', ...reviewOrder, ...Object.keys(findingStates)]);
 
-function findingsUrlState() {
-  const params = new URLSearchParams(location.search);
-  const filter = params.get('filter');
-  const page = Number(params.get('page'));
-  return {
-    query: params.get('q') || params.get('project') || '',
-    filter: findingsPage && findingFilterValues.has(filter) ? filter : 'active',
-    page: findingsPage && Number.isInteger(page) && page > 1 ? page : 1,
-  };
-}
-
 function Records({ data, busy, change, request, message }) {
-  const initialUrl = useState(findingsUrlState)[0];
-  const [query, setQuery] = useState(initialUrl.query);
-  const [filter, setFilter] = useState(initialUrl.filter);
-  const [sortOrder, setSort] = useState([{columnId: findingsPage ? 'created_at' : 'repo', direction: findingsPage ? 'desc' : 'asc'}]);
+  const defaultSort = [{columnId: findingsPage ? 'created_at' : 'repo', direction: findingsPage ? 'desc' : 'asc'}];
+  const [view, setView] = useListQuery();
+  const query = view.q || '';
+  const filter = findingFilterValues.has(view.filter) ? view.filter : 'active';
+  const page = view.page || 1;
+  const sortOrder = sortFromParam(view.sort) || defaultSort;
   const [expanded, setExpanded] = useState([]);
-  const [page, setPage] = useState(initialUrl.page);
   const [target, setTarget] = useState('');
   const [editing, setEditing] = useState(null);
   const [inspecting, setInspecting] = useState(null);
@@ -441,6 +448,9 @@ function Records({ data, busy, change, request, message }) {
   const removedRow = deleting && data.projects.find(r => r.repo === deleting);
   const serviceDown = ['offline', 'unavailable'].includes(data.stages?.service);
   useEffect(() => {if (deleting && deleteAttempt && message?.error) setDeleteError(message.text);}, [deleting, deleteAttempt, message]);
+  useEffect(() => {
+    if (findingsPage && view.project && !view.q) setView({q: view.project, project: null});
+  }, [findingsPage, view.project, view.q, setView]);
   function updatePool(repo, action) {
     return change('/api/targets', {repo, action}, action === 'add' ? 'Target is in the project pool.' : 'Target removed. Saved findings were kept.');
   }
@@ -481,7 +491,7 @@ function Records({ data, busy, change, request, message }) {
     {id: 'visibility', header: 'Public listing', width: {defaultValue: 190}, bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'
       : <Switch className="visibility-switch" size="small" checked={r.visibility === 'Public'} disabled={busy} onChange={() => visibility(r)}>{r.visibility}</Switch>},
     {id: 'count', header: 'Findings', align: 'right', width: {defaultValue: 120}},
-    {id: 'running', header: 'Activity', width: {defaultValue: 210}, bodyCell: r => <Activity row={r} queued={data.queued?.includes(r.repo)}/>},
+    {id: 'running', header: 'Activity', width: {defaultValue: 210}, bodyCell: r => <Activity row={r} queued={data.queued?.includes(r.repo)} onOpen={() => setInspecting(r.repo)}/>},
     {id: 'spend', header: 'Est. spend', align: 'right', width: {defaultValue: 150}, bodyCell: r => Number.isFinite(r.spend) ? formatUsd(r.spend) : '—'},
     {id: 'actions', header: 'Actions', align: 'right', width: {defaultValue: 260}, bodyCell: r => {
       const removed = r.visibility === 'Unlisted';
@@ -508,36 +518,38 @@ function Records({ data, busy, change, request, message }) {
   ];
   const gridColumns = columns.map(c => ({bodyCell: r => r[c.id], isSortable: c.id !== 'actions', ...c}));
   const search = query.trim().toLowerCase();
-  const statusMatches = r => filter === 'all'
+  const statusMatches = r => !findingsPage || filter === 'all'
     || (filter === 'active' ? activeFinding(r) : r.review === filter || r.state === filter);
   const rows = (findingsPage ? data.findings : data.projects).filter(r => statusMatches(r) && [r.repo, r.title, r.id].some(v => v?.toLowerCase().includes(search)))
     .sort((a, b) => compareGridRows(a, b, sortOrder, r => r, idFor));
   const pages = Math.max(1, Math.ceil(rows.length / 20));
   const current = Math.min(page, pages);
   useEffect(() => {
-    if (!findingsPage) return;
-    const params = new URLSearchParams(location.search);
-    params.delete('project');
-    if (query.trim()) params.set('q', query.trim()); else params.delete('q');
-    if (filter !== 'active') params.set('filter', filter); else params.delete('filter');
-    if (current > 1) params.set('page', String(current)); else params.delete('page');
-    const next = `${location.pathname}${params.toString() ? `?${params}` : ''}`;
-    if (next !== `${location.pathname}${location.search}`) history.replaceState(null, '', next);
-  }, [query, filter, current]);
+    if (view.page && view.page !== current) setView({page: current > 1 ? current : null});
+  }, [view.page, current, setView]);
+  useEffect(() => {
+    if (view.filter && !findingFilterValues.has(view.filter)) setView({filter: null});
+  }, [view.filter, setView]);
   const label = findingsPage ? 'Findings' : 'Projects';
   const detailsPanel = {expandedRowIds: expanded, onExpandedRowIdsChange: setExpanded, getContent: item => <FindingDetail key={idFor(item)} item={item} busy={busy} change={change} request={request}/>};
   return <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'}
     description={findingsPage ? 'Scan result is the CodeCome outcome after counter-analysis and validation. GitHub is the final step: submit a report, then watch the advisory and pull request. Filters and search stay in the URL so a reload or shared link keeps the same list.' : undefined}
     action={!findingsPage && <SpendTotal amount={data.total_spend_usd}/>}>
-    <FilterableGrid label={label} className={findingsPage ? undefined : 'project-grid'} query={query} onQueryChange={q => {setQuery(q); setPage(1);}} data={rows.slice((current - 1) * 20, current * 20)} columns={gridColumns}
-      filters={findingsPage && <Select size="small" label="Filter findings" hideLabel value={filter} onChange={e => {setFilter(e.target.value); setPage(1);}}>
+    <FilterableGrid label={label} className={findingsPage ? undefined : 'project-grid'} query={query}
+      onQueryChange={q => setView({q: q.trim() ? q : null, page: null})} data={rows.slice((current - 1) * 20, current * 20)} columns={gridColumns}
+      filters={findingsPage && <Select size="small" label="Filter findings" hideLabel value={filter}
+        onChange={e => setView({filter: e.target.value === 'active' ? null : e.target.value, page: null})}>
         <option value="active">Active findings</option>
         <option value="all">All statuses</option>
         <optgroup label="GitHub">{reviewOrder.map(key => <option value={key} key={key}>{reviewNames[key]}</option>)}</optgroup>
         <optgroup label="Scan result">{Object.entries(findingStates).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</optgroup>
       </Select>}
-      defaultSettings={gridDefaults(gridColumns)} getRowId={idFor} tableProps={{layout: 'fixed', sorting: {sortOrder, onSortOrderChange: value => {setSort(value); setPage(1);}}, ...(findingsPage && {detailsPanel}), emptyContent: `No matching ${label.toLowerCase()}.`}} />
-    {pages > 1 && <Pagination className="findings-pagination" page={current} count={pages} onPageChange={setPage} srHeading={{tag: 'h2', text: 'Record pages'}} />}
+      defaultSettings={gridDefaults(gridColumns)} getRowId={idFor} tableProps={{layout: 'fixed', sorting: {sortOrder,
+        onSortOrderChange: value => {
+          const next = sortParam(value);
+          setView({sort: next === sortParam(defaultSort) ? null : next, page: null});
+        }}, ...(findingsPage && {detailsPanel}), emptyContent: `No matching ${label.toLowerCase()}.`}} />
+    {pages > 1 && <Pagination className="findings-pagination" page={current} count={pages} onPageChange={value => setView({page: value > 1 ? value : null})} srHeading={{tag: 'h2', text: 'Record pages'}} />}
     {!findingsPage && serviceDown && <BodyShort size="small" className="muted table-note">The scanner service is not running, so targets cannot be started from here. Start it with: systemctl --user start tokens-4-patches-scan.service</BodyShort>}
     {!findingsPage && <form className="form-row add-target" onSubmit={async e => {e.preventDefault(); if (await updatePool(target.trim(), 'add')) setTarget('');}}>
       <TextField className="grow" label="Add a target" placeholder="owner/repository" description="Enter a repository or GitHub URL. New targets start private; restored targets keep their visibility." value={target} onChange={e => setTarget(e.target.value)} required/>
@@ -693,20 +705,23 @@ function Desk() {
   }
   useEffect(() => {if (storedToken()) refresh();}, []);
   useEffect(() => {
-    if (!data || busy || !(data.queued?.length || data.projects?.some(p => p.running)
-        || data.patch_jobs?.some(job => activePatch.has(job.status)))) return;
-    const timer = setInterval(async () => {
+    if (!data || busy) return;
+    const active = data.queued?.length || data.projects?.some(p => p.running)
+      || data.patch_jobs?.some(job => activePatch.has(job.status));
+    async function poll() {
       try {setData(await request('/api/inventory'));}
       catch (error) {setMessage({error: true, text: error.message});}
-    }, 3000);
-    return () => clearInterval(timer);
+    }
+    const timer = setInterval(poll, active ? 3000 : 15000);
+    const onVisible = () => {if (document.visibilityState === 'visible') poll();};
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {clearInterval(timer); document.removeEventListener('visibilitychange', onVisible);};
   }, [data, busy]);
   function unlock(event) {
     event.preventDefault(); rememberToken(password.trim()); setPassword(''); refresh();
   }
   return <Shell area={findingsPage ? 'findings' : 'admin'}>
-    <PageIntro title={title} description={findingsPage ? 'Review saved findings, submissions and patch progress.' : 'Manage targets, visibility and access to private advisories.'}
-      action={data && <div className="table-actions"><Button variant="secondary" loading={busy} onClick={() => refresh()}>Refresh</Button><Button variant="tertiary" disabled={busy} onClick={lock}>Lock</Button></div>}/>
+    <PageIntro title={title} description={findingsPage ? 'Review saved findings, submissions and patch progress.' : 'Manage targets, visibility and access to private advisories.'}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
       : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <PatchJobs jobs={data.patch_jobs}/>}{!findingsPage && <Accordion className="settings-accordion">
@@ -717,13 +732,13 @@ function Desk() {
             <details className="settings-toggle provider-keys-toggle">
               <summary>Entrypoint keys</summary>
               <BodyShort className="muted provider-keys-intro">OpenRouter, the Z.AI Coding Plan and OpenCode Go. A key from the environment or <code>.env</code> wins; keys saved here live in the app database and are only read by the scanner and patch worker.</BodyShort>
-              <ProviderKeys items={data.providers} billing={data.provider_billing} change={refresh} busy={busy}/>
+              <ProviderKeys items={data.providers} billing={data.provider_billing} change={refresh}/>
             </details>
             <Panel title="Scanner stages"><ModelCatalogStatus/><StageCards profile={data.stages} busy={busy} change={refresh}/>
               {data.stages && <div className="default-scan-model"><Heading level="3" size="small">Default scan models</Heading>
-                <ModelForm saved={data.stages.base_saved_models || data.stages.base_saved} busy={busy} change={refresh} endpoint="/api/scan-model" label="Default scan models"
+                <ModelForm saved={data.stages.base_saved_models || data.stages.base_saved} change={refresh} endpoint="/api/scan-model" label="Default scan models"
                   description={`Tried in order for every phase that does not save models of its own. Leave blank to use the built-in default: ${data.stages.base_default}.`}/></div>}</Panel>
-            <Panel title="Patch settings"><ModelCatalogStatus/><ModelForm saved={data.default_model} busy={busy} change={refresh}/></Panel>
+            <Panel title="Patch settings"><ModelCatalogStatus/><ModelForm saved={data.default_model} change={refresh}/></Panel>
             <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/>
           </Accordion.Content>
         </Accordion.Item>

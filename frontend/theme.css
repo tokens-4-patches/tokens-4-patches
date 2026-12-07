@@ -143,17 +143,15 @@ body { margin: 0; }
 .settings-accordion .panel:last-child { margin-bottom: 0; }
 .target-actions { justify-content: flex-end; }
 .aksel-data-grid { min-width: 0; }
+/* The native button in the sortable header otherwise keeps the UA buttontext
+   colour in dark mode; inherit the theme-aware cell colour instead. */
+.aksel-data-table__th-sort-button { color: inherit; }
 .data-grid .aksel-data-table__column-header[data-cell-type="action"],
 .data-grid .aksel-data-table__cell[data-cell-type="action"] { width: 3.5rem !important; }
 .grid-date { white-space: nowrap; }
 .toolbar { display: flex; align-items: center; gap: var(--ax-space-12) var(--ax-space-24); flex-wrap: wrap; margin-bottom: var(--ax-space-16); }
 .toolbar .search { flex: 1 1 12rem; max-width: 22rem; }
 .table-preferences { margin-inline-start: auto; }
-.aksel-data-grid th[data-align="right"] .aksel-data-table__th-sort-button { justify-content: flex-end; }
-/* Keep the label aligned with the numeric cells. The unsorted icon is hidden
-   until hover, so placing it before the label stops it reflowing the header. */
-.aksel-data-grid th[data-align="right"] .aksel-data-table__th-sort-icon { order: -1; margin-left: 0; }
-.data-grid .aksel-data-table__th-content { min-width: 0; }
 
 .scan-overview {
   --schedule-ink: var(--ax-text-accent);
@@ -188,6 +186,17 @@ body { margin: 0; }
 .table-note { margin-top: var(--ax-space-12); }
 .cell-stack { display: grid; justify-items: start; gap: var(--ax-space-2); }
 .cell-meta { font-size: .875em; color: var(--ax-text-neutral-subtle); }
+.activity-cell { display: flex; align-items: center; gap: var(--ax-space-6); width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; background: none; color: inherit; text-align: left; font: inherit; }
+.activity-cell:is(button) { cursor: pointer; }
+.activity-cell:is(button):hover .activity-state { text-decoration: underline; text-underline-offset: .15em; }
+.activity-cell:is(button):focus-visible { outline: 3px solid var(--ax-border-focus); outline-offset: 3px; border-radius: var(--ax-radius-4); }
+.activity-cell.is-static { cursor: default; }
+.activity-state { flex: none; font-weight: 600; }
+.activity-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ax-text-neutral-subtle); }
+.activity-cell .spinner { width: .8em; height: .8em; }
+.activity-dot { flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: var(--ax-text-warning); }
+.activity-dot.is-failed { background: var(--ax-text-danger); }
+.activity-dot.is-interrupted { background: var(--ax-text-warning); }
 .detail-body { display: grid; gap: var(--ax-space-12); padding: var(--ax-space-16) var(--ax-space-24); padding-inline-start: calc(50px + var(--ax-space-16)); }
 .finding-report-section { display: grid; gap: var(--ax-space-8); }
 .finding-stepper { display: grid; gap: var(--ax-space-12); padding-block: var(--ax-space-16); }
@@ -236,10 +245,21 @@ body { margin: 0; }
 .provider-keys-toggle > summary { font-size: 1.125rem; }
 .provider-keys-intro { max-width: 72ch; margin: var(--ax-space-8) 0 var(--ax-space-16); }
 .provider-key-list { display: grid; gap: 0; max-width: 72ch; }
-.provider-key { display: grid; gap: var(--ax-space-8); padding-block: var(--ax-space-16); border-top: 1px solid var(--ax-border-subtle); }
+.provider-key { display: grid; gap: var(--ax-space-12); padding-block: var(--ax-space-20); border-top: 1px solid var(--ax-border-subtle); }
 .provider-key:first-child { border-top: 0; padding-top: 0; }
 .provider-key-heading { display: grid; gap: var(--ax-space-2); }
-.provider-key .form-row { align-items: end; }
+.provider-key-body { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: var(--ax-space-16) var(--ax-space-24); align-items: start; padding: var(--ax-space-16); border: 1px solid var(--ax-border-subtle); border-radius: var(--ax-radius-8); background: var(--ax-bg-neutral-soft); }
+.provider-key-body.is-single { grid-template-columns: minmax(0, 1fr); }
+.provider-key-field { display: grid; gap: var(--ax-space-8); min-width: 0; }
+.provider-billing-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--ax-space-8) var(--ax-space-12); }
+.provider-key-actions { display: flex; align-items: center; gap: var(--ax-space-8); }
+.autosave-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--ax-space-8); flex-wrap: wrap; }
+.autosave-status { color: var(--ax-text-neutral-subtle); font-size: .8125rem; }
+.autosave-status.is-error { color: var(--ax-text-danger); }
+.autosave-status.is-pending { color: var(--ax-text-warning); }
+.model-autosave { display: grid; gap: var(--ax-space-8); min-width: 0; }
+.scanner-card > .aksel-button { justify-self: start; }
+.scanner-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--ax-space-12) var(--ax-space-24); max-width: 44rem; }
 .default-scan-model { margin-top: var(--ax-space-24); display: grid; gap: var(--ax-space-12); }
 .settings-toggle > summary { cursor: pointer; font-size: 1.25rem; font-weight: 600; padding-block: var(--ax-space-8); }
 .settings-toggle[open] > summary { margin-bottom: var(--ax-space-24); }
@@ -247,6 +267,7 @@ body { margin: 0; }
 
 @media (max-width: 700px) {
   .scan-overview { grid-template-columns: minmax(0, 1fr); gap: var(--ax-space-24); }
+  .provider-key-body { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 600px) {
@@ -272,7 +293,6 @@ body { margin: 0; }
 @media (max-width: 420px) {
   .toolbar .search { max-width: none; flex-basis: 100%; }
   .table-preferences { margin-inline-start: 0; }
-  .aksel-data-table__th-content { white-space: normal; }
   .aksel-data-grid:not(.project-grid) {
     & .aksel-data-table__cell-content { overflow-wrap: anywhere; }
     & .aksel-data-table[data-layout="auto"] { width: 100%; table-layout: fixed; }

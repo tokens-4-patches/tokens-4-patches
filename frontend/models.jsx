@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BodyShort, Button, Heading, TextField } from '@navikt/ds-react';
 import { Timestamp } from './shared';
+import { AutosaveStatus, useAutosave } from './autosave.jsx';
 import './winnow-combobox.css';
 import './winnow-combobox.js';
 
@@ -89,6 +90,7 @@ function buildOptions(entries) {
   return entrypoints.flatMap(entrypoint => (entries[entrypoint.id]?.models || []).map(model => ({
     value: `${entrypoint.id}/${model.id}`,
     label: optionLabel(entrypoint, model),
+    chipLabel: `${entrypoint.id} · ${optionLabel(entrypoint, model)}`,
     group: entrypoint.label,
     description: model.id,
     keywords: `${entrypoint.label} ${entrypoint.id} ${model.id} ${model.name || ''}`,
@@ -115,11 +117,13 @@ function createdOption(text) {
   if (!value) return false;
   const known = entrypoints.find(entrypoint => value === entrypoint.id || value.startsWith(`${entrypoint.id}/`));
   if (known && value.slice(known.id.length + 1)) {
-    return {value, label: value, group: known.label, description: value.slice(known.id.length + 1)};
+    return {value, label: value, chipLabel: `${known.id} · ${value.slice(known.id.length + 1)}`,
+      group: known.label, description: value.slice(known.id.length + 1)};
   }
   if (value.includes('/')) {
     // An OpenRouter id such as ``deepseek/deepseek-v4.1-flash-1017``.
-    return {value: `${DEFAULT_ENTRYPOINT}/${value}`, label: value, group: entrypoints[0].label, description: value};
+    return {value: `${DEFAULT_ENTRYPOINT}/${value}`, label: value, chipLabel: `${DEFAULT_ENTRYPOINT} · ${value}`,
+      group: entrypoints[0].label, description: value};
   }
   return false;
 }
@@ -180,58 +184,85 @@ export function ModelPicker({value, onChange, label, description, className = ''
   </div>;
 }
 
-function BillingForm({entrypoint, plan = {}, change, busy}) {
-  const [price, setPrice] = useState(plan.monthly_price_usd ?? '');
-  const [tokens, setTokens] = useState(plan.monthly_tokens ?? '');
-  useEffect(() => {
-    setPrice(plan.monthly_price_usd ?? '');
-    setTokens(plan.monthly_tokens ?? '');
-  }, [plan.monthly_price_usd, plan.monthly_tokens]);
-  async function save(event) {
-    event.preventDefault();
-    await change('/api/provider-billing', {
-      provider: entrypoint.id,
-      monthly_price_usd: Number(price),
-      monthly_tokens: Number(tokens),
-    }, `${entrypoint.label} cost estimate saved.`);
-  }
-  async function clear() {
-    await change('/api/provider-billing', {provider: entrypoint.id, monthly_price_usd: null, monthly_tokens: null},
-      `${entrypoint.label} cost estimate cleared.`);
-  }
-  return <form className="form-row provider-billing" onSubmit={save}>
-    <TextField className="grow" type="number" min="0" step="0.01" inputMode="decimal"
-      label="Monthly price (USD)" value={price} onChange={event => setPrice(event.target.value)}/>
-    <TextField className="grow" type="number" min="1" step="1" inputMode="numeric"
-      label="Monthly token allowance" description="Rough estimate used for subscription cost per token."
-      value={tokens} onChange={event => setTokens(event.target.value)}/>
-    <Button type="submit" disabled={busy || !price || !tokens}>Save estimate</Button>
-    {plan.monthly_tokens && <Button type="button" variant="tertiary" disabled={busy} onClick={clear}>Clear</Button>}
-  </form>;
+function validKey(value) {
+  const key = String(value || '').trim();
+  return key.length >= 8 && key.length <= 512 && !/[\s]/.test(key);
 }
 
-export function ProviderKeys({items = [], billing = {}, change, busy}) {
-  const [drafts, setDrafts] = useState({});
+function KeyForm({ entrypoint, saved, change }) {
+  const [draft, setDraft] = useState('');
+  const key = draft.trim();
+  const status = useAutosave(key, '', value => change('/api/provider-keys', {provider: entrypoint.id, key: value}, null), {
+    delay: 1200,
+    shouldSave: validKey,
+    onSaved: () => setDraft(''),
+  });
+  async function remove() {
+    if (await change('/api/provider-keys', {provider: entrypoint.id, key: null}, `${entrypoint.label} key removed.`)) {
+      setDraft('');
+    }
+  }
+  return <div className="provider-key-field">
+    <TextField type="password" autoComplete="new-password"
+      label={saved ? 'Replacement key' : 'API key'}
+      description={`Used by the scanner and patch worker for ${entrypoint.label}. Saved automatically.`}
+      value={draft} onChange={event => setDraft(event.target.value)}/>
+    {draft && !validKey(draft) && <BodyShort size="small" role="alert">A key is 8 to 512 characters without spaces.</BodyShort>}
+    <div className="provider-key-actions">
+      <AutosaveStatus status={status}/>
+      {saved && <Button type="button" variant="tertiary" onClick={() => {if (confirm(`Remove the saved ${entrypoint.label} key?`)) remove();}}>Remove saved key</Button>}
+    </div>
+  </div>;
+}
+
+function BillingForm({entrypoint, plan = {}, change}) {
+  const [price, setPrice] = useState(String(plan.monthly_price_usd ?? ''));
+  const [tokens, setTokens] = useState(String(plan.monthly_tokens ?? ''));
+  useEffect(() => {
+    setPrice(String(plan.monthly_price_usd ?? ''));
+    setTokens(String(plan.monthly_tokens ?? ''));
+  }, [plan.monthly_price_usd, plan.monthly_tokens]);
+  const current = {price, tokens};
+  const saved = {
+    price: String(plan.monthly_price_usd ?? ''),
+    tokens: String(plan.monthly_tokens ?? ''),
+  };
+  const valid = value => (value.price === '' && value.tokens === '')
+    || (value.price !== '' && value.tokens !== ''
+      && Number.isFinite(Number(value.price)) && Number(value.price) >= 0
+      && Number.isInteger(Number(value.tokens)) && Number(value.tokens) > 0);
+  const status = useAutosave(current, saved, value => change('/api/provider-billing', {
+    provider: entrypoint.id,
+    monthly_price_usd: value.price === '' ? null : Number(value.price),
+    monthly_tokens: value.tokens === '' ? null : Number(value.tokens),
+  }, null), {shouldSave: valid});
+  return <div className="provider-key-field">
+    <div className="autosave-heading">
+      <Heading level="4" size="xsmall">Cost estimate</Heading>
+      <AutosaveStatus status={status}/>
+    </div>
+    <div className="provider-billing-fields">
+      <TextField type="number" min="0" step="0.01" inputMode="decimal"
+        label="Monthly price (USD)" value={price} onChange={event => setPrice(event.target.value)}/>
+      <TextField type="number" min="1" step="1" inputMode="numeric"
+        label="Monthly token allowance" description="Used for subscription cost per token."
+        value={tokens} onChange={event => setTokens(event.target.value)}/>
+    </div>
+    {!valid(current) && (price || tokens) && <BodyShort size="small">Enter both values, or clear both to remove the estimate.</BodyShort>}
+  </div>;
+}
+
+export function ProviderKeys({items = [], billing = {}, change}) {
   const {catalog} = useModelCatalog();
   const statuses = entrypoints.map(entrypoint => ({...entrypoint,
     ...(items.find(item => item.id === entrypoint.id) || {source: 'missing', configured: false, preview: null})}));
-  async function save(event, entrypoint) {
-    event.preventDefault();
-    const key = (drafts[entrypoint.id] || '').trim();
-    if (key && await change('/api/provider-keys', {provider: entrypoint.id, key}, `${entrypoint.label} key saved.`)) {
-      setDrafts(drafts => ({...drafts, [entrypoint.id]: ''}));
-    }
-  }
-  async function remove(entrypoint) {
-    if (await change('/api/provider-keys', {provider: entrypoint.id, key: null}, `${entrypoint.label} key removed.`)) {
-      setDrafts(drafts => ({...drafts, [entrypoint.id]: ''}));
-    }
-  }
   return <div className="provider-key-list">{statuses.map(entrypoint => {
     const fromEnv = entrypoint.source === 'environment';
     const saved = entrypoint.source === 'database';
     const configured = entrypoint.source !== 'missing';
     const catalogEntry = catalog.providers?.[entrypoint.id];
+    const hasBilling = entrypoint.id !== 'openrouter';
+    const hasBody = !fromEnv || hasBilling;
     return <section className="provider-key" key={entrypoint.id}>
       <div className="provider-key-heading">
         <Heading level="3" size="xsmall">{entrypoint.label}</Heading>
@@ -243,15 +274,10 @@ export function ProviderKeys({items = [], billing = {}, change, busy}) {
           {catalogEntry?.key_configured === false && !configured ? ' The scanner has not seen a key yet.' : ''}
         </BodyShort>
       </div>
-      {!fromEnv && <form className="form-row" onSubmit={event => save(event, entrypoint)}>
-        <TextField className="grow" type="password" autoComplete="new-password"
-          label={saved ? 'Replacement key' : 'API key'} description={`Used by the scanner and patch worker for ${entrypoint.label}.`}
-          value={drafts[entrypoint.id] || ''} onChange={event => setDrafts(drafts => ({...drafts, [entrypoint.id]: event.target.value}))}/>
-        <Button type="submit" disabled={busy || !(drafts[entrypoint.id] || '').trim()}>Save key</Button>
-        {saved && <Button type="button" variant="tertiary" disabled={busy} onClick={() => {if (confirm(`Remove the saved ${entrypoint.label} key?`)) remove(entrypoint);}}>Remove</Button>}
-      </form>}
-      {entrypoint.id !== 'openrouter' && <BillingForm entrypoint={entrypoint} plan={billing[entrypoint.id]}
-        change={change} busy={busy}/>}
+      {hasBody && <div className={`provider-key-body${hasBilling ? '' : ' is-single'}`}>
+        {!fromEnv && <KeyForm entrypoint={entrypoint} saved={saved} change={change}/>}
+        {hasBilling && <BillingForm entrypoint={entrypoint} plan={billing[entrypoint.id]} change={change}/>}
+      </div>}
     </section>;
   })}</div>;
 }

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Alert, BodyShort, Heading } from "@navikt/ds-react";
 import { Shell, PageIntro, Panel, SpendTotal, Timestamp, formatUsd } from "./shared";
 import { compareGridRows, FilterableGrid, gridDefaults } from "./grid";
+import { sortFromParam, sortParam, useListQuery } from "./query";
 
 const projectKey = item => item.repo;
 const columns = [
@@ -83,8 +84,10 @@ function ScanSchedule({ cycle, running, hiddenRunning, loading, loaded, stale })
 function StatusPage() {
   const [data, setData] = useState(null);
   const [failures, setFailures] = useState(0);
-  const [query, setQuery] = useState("");
-  const [sortOrder, setSortOrder] = useState([{ columnId: "position", direction: "asc" }]);
+  const defaultSort = [{ columnId: "position", direction: "asc" }];
+  const [view, setView] = useListQuery();
+  const query = view.q || "";
+  const sortOrder = sortFromParam(view.sort) || defaultSort;
   const hidden = data?.hidden;
   const hiddenRunning = Boolean(hidden?.running);
   const live = data?.cycle?.status === "running" || (Array.isArray(data?.running) && data.running.length > 0) || hiddenRunning;
@@ -146,9 +149,11 @@ function StatusPage() {
     <Panel title="Projects" description={hidden?.total ? "Private targets appear as one placeholder without their names, order or spend." : undefined}>
       {data && !poolAvailable && <Alert variant="warning" size="small">Project pool is unavailable.</Alert>}
       <FilterableGrid label="Projects" data={rows} columns={columns} getRowId={projectKey} defaultSettings={defaultSettings}
-        query={query} onQueryChange={setQuery} isLoading={loading}
-        tableProps={{ layout: "fixed", sorting: { sortOrder, onSortOrderChange: setSortOrder },
-          loadingContent: { variant: "content", content: <Working>Loading projects</Working> },
+        query={query} onQueryChange={value => setView({q: value.trim() ? value : null})} isLoading={loading}
+        tableProps={{ layout: "fixed", sorting: { sortOrder, onSortOrderChange: value => {
+          const next = sortParam(value);
+          setView({sort: next === sortParam(defaultSort) ? null : next});
+        } }, loadingContent: { variant: "content", content: <Working>Loading projects</Working> },
           emptyContent: !data ? "Projects unavailable." : pool.size ? "No matching projects." : "No projects to show." }} />
     </Panel>
   </Shell>;
