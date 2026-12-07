@@ -27,7 +27,7 @@ body { margin: 0; }
 .status-intro h1 { font-size: clamp(2.5rem, 6vw, 4.3rem); letter-spacing: -.05em; line-height: 1.05; }
 .status-art { display: block; width: clamp(11rem, 26vw, 18rem); max-width: 100%; height: auto; }
 .status-intro .page-intro-main { display: flex; align-items: center; flex-wrap: wrap; gap: clamp(1rem, 2.5vw, 2.5rem); min-width: 0; }
-.status-intro .intro-text { max-width: 34ch; margin-top: 0; text-wrap: pretty; }
+.status-intro .intro-text { max-width: 38ch; margin-top: 0; text-wrap: pretty; }
 .site-nav { display: flex; flex-wrap: wrap; gap: var(--ax-space-24); align-self: stretch; }
 .site-nav a {
   display: flex;
