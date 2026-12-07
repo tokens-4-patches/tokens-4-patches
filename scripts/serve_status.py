@@ -17,6 +17,7 @@ from urllib.parse import unquote, urlparse
 from collect_status import read_json, runner_lock_held
 from repo_config import normalize, parse
 import providers
+import scan_order
 from spend import DEFAULT_DB, combined_spend, total_project_spend, usage_history
 import target_visibility
 
@@ -156,10 +157,19 @@ def public_status(runs_dir: Path, db: Path = DEFAULT_DB, config: Path = DEFAULT_
     state = state if state is not None else runs_dir.parent / "state"
     running, spend = project_activity(runs_dir, db, state, jobs if jobs is not None else state)
     public_repos = set(ordered_pool or [])
+    # The scheduler scans least recently completed first, so the waiting order
+    # is the same order the next cycle will use.
+    cycle_pool = ordered_pool
+    if configured is not None and ordered_pool is not None:
+        try:
+            history = scan_order.history(scan_order.database(state.parent))
+            cycle_pool = [repo for repo in scan_order.ordered(configured, history) if repo in public_repos]
+        except (OSError, ValueError):
+            cycle_pool = ordered_pool
     return {
         "running": sorted(running & public_repos),
         "pool": sorted(public_repos) if ordered_pool is not None else None,
-        "cycle": public_cycle(state, ordered_pool),
+        "cycle": public_cycle(state, cycle_pool),
         "total_spend_usd": total_project_spend(spend),
         "spend_usd": None if spend is None or ordered_pool is None else [
             {"repo": repo, "estimated_usd": amount}

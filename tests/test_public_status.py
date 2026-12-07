@@ -193,6 +193,23 @@ class PublicStatusTest(unittest.TestCase):
             (state / "loop.json").write_text('{malformed')
             self.assertEqual(public_status(self.runs, self.db, self.config)["cycle"], UNAVAILABLE)
 
+    def test_waiting_order_uses_least_recent_completion(self) -> None:
+        self.config.write_text("acme/active\nacme/new\n")
+        state = self.runs.parent / "state"
+        state.mkdir()
+        (state / "loop.lock").touch()
+        (state / "loop.json").write_text(json.dumps({"status": "waiting", "enabled": True, "next_run": 1800000000}))
+        with closing(sqlite3.connect(state / "findings.sqlite3")) as db, db:
+            db.execute("CREATE TABLE scan_order (repo TEXT PRIMARY KEY COLLATE NOCASE, "
+                       "last_finished_at REAL NOT NULL, last_status INTEGER, runs INTEGER NOT NULL DEFAULT 0)")
+            db.execute("INSERT INTO scan_order VALUES ('acme/active', 2, 0, 1)")
+            db.execute("INSERT INTO scan_order VALUES ('acme/new', 1, 0, 1)")
+        with (state / "loop.lock").open("r") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            cycle = public_status(self.runs, self.db, self.config)["cycle"]
+            self.assertEqual(cycle, {"status": "waiting", "next_run": 1800000000,
+                                     "queue": ["acme/new", "acme/active"]})
+
     def test_both_public_endpoints_only_return_allowlisted_data(self) -> None:
         server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, runs_dir=self.runs, spend_db=self.db, config=self.config))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
