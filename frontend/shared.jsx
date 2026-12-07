@@ -1,27 +1,97 @@
 import React, { useEffect, useState } from "react";
 import { Alert, BodyShort, Button, Dialog, Heading, Link, Provider, Tag } from "@navikt/ds-react";
+import { MoonIcon, SunIcon } from "@navikt/aksel-icons";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { en } from "@navikt/ds-react/locales";
 import "@navikt/ds-css";
 import "./theme.css";
 
+// Aksel v8 switches themes with the `light` and `dark` classes, normally on
+// <html>. Follow the system preference until the operator picks one.
+const themeKey = "t4p-theme";
+const themeQuery = "(prefers-color-scheme: dark)";
+
+function systemTheme() {
+  return typeof window !== "undefined" && window.matchMedia(themeQuery).matches ? "dark" : "light";
+}
+
+function storedTheme() {
+  try {
+    const saved = localStorage.getItem(themeKey);
+    return saved === "dark" || saved === "light" ? saved : null;
+  } catch { return null; }
+}
+
+function applyTheme(theme) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.classList.remove("light", "dark");
+  root.classList.add(theme);
+}
+
+const initialTheme = storedTheme() || systemTheme();
+applyTheme(initialTheme);
+
+function useTheme() {
+  const [theme, setTheme] = useState(initialTheme);
+  useEffect(() => {
+    applyTheme(theme);
+    if (storedTheme()) return;
+    const media = window.matchMedia(themeQuery);
+    const follow = event => setTheme(event.matches ? "dark" : "light");
+    media.addEventListener("change", follow);
+    return () => media.removeEventListener("change", follow);
+  }, [theme]);
+  function toggle() {
+    const next = theme === "dark" ? "light" : "dark";
+    try { localStorage.setItem(themeKey, next); } catch {}
+    setTheme(next);
+  }
+  return { theme, toggle };
+}
+
+function ThemeToggle({ theme, toggle }) {
+  const dark = theme === "dark";
+  return <Button className="theme-toggle" size="small" variant="tertiary"
+    icon={dark ? <SunIcon aria-hidden/> : <MoonIcon aria-hidden/>}
+    title={dark ? "Switch to the light theme" : "Switch to the dark theme"}
+    aria-label={dark ? "Switch to the light theme" : "Switch to the dark theme"}
+    onClick={toggle}/>;
+}
+
 export function Shell({ area, children }) {
+  const { theme, toggle } = useTheme();
   const statusLink = typeof location !== "undefined" && location.protocol === "https:" && location.port === "8443"
     ? `https://${location.hostname}/` : null;
   // Aksel defaults to Norwegian text ("Legg til …" in pickers, "Lukk" in dialogs).
-  return <Provider locale={en}><div className="site-shell" data-color-scheme="light">
+  return <Provider locale={en}><div className="site-shell">
     <header><div className="header-inner">
-       <a className="brand" href="/">tokens/4/patches</a>
-       {area === "status" && <span className="edition">Public status</span>}
-      {area !== "status" && <nav className="site-nav" aria-label="Admin navigation">
-        <a href="/" aria-current={area === "admin" ? "page" : undefined}>Targets</a>
-        <a href="/findings.html" aria-current={area === "findings" ? "page" : undefined}>Findings</a>
-        {statusLink && <a href={statusLink}>Public status</a>}
-      </nav>}
+      <a className="brand" href="/">tokens/4/patches</a>
+      <div className="header-side">
+        {area === "status" && <span className="edition">Public status</span>}
+        {area !== "status" && <nav className="site-nav" aria-label="Admin navigation">
+          <a href="/" aria-current={area === "admin" ? "page" : undefined}>Targets</a>
+          <a href="/findings.html" aria-current={area === "findings" ? "page" : undefined}>Findings</a>
+          {statusLink && <a href={statusLink}>Public status</a>}
+        </nav>}
+        <ThemeToggle theme={theme} toggle={toggle}/>
+      </div>
     </div></header>
     <main className="main-content">{children}</main>
     <footer className="site-footer"><a href="https://github.com/tokens-4-patches/tokens-4-patches" target="_blank" rel="noreferrer noopener">View source on GitHub</a></footer>
   </div></Provider>;
+}
+
+/** GitHub-flavoured markdown, rendered as React elements (raw HTML stays inert). */
+export function MarkdownText({ children, className = "" }) {
+  if (!children) return null;
+  return <div className={`markdown ${className}`.trim()}>
+    <Markdown remarkPlugins={[remarkGfm]} components={{
+      a: ({ node, ...props }) => <a {...props} target="_blank" rel="noreferrer noopener"/>,
+    }}>{String(children)}</Markdown>
+  </div>;
 }
 
 export function PageIntro({ title, description, action, className = "" }) {

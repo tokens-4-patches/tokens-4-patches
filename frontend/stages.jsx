@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { BodyShort, Button, Checkbox, Heading, Select } from '@navikt/ds-react';
 import { ModelPicker, modelChain } from './models';
 
-export const stageNames = ['Recon & sandbox', 'Find potential vulnerabilities', 'Challenge the findings', 'Validate findings', 'Develop exploits', 'Write a local report', 'Submit findings to GitHub'];
+export const stageNames = ['Recon & sandbox', 'Hypothesis', 'Counter-analysis', 'Validation', 'Exploit', 'Reporting', 'Submit to GitHub'];
 const intervals = [[60, 'Every hour'], [360, 'Every 6 hours'], [720, 'Every 12 hours'], [1440, 'Daily'], [10080, 'Weekly']];
 const chainText = value => modelChain(value).join(' → ');
 

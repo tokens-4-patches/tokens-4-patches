@@ -72,12 +72,14 @@ To set your own admin token, add `ADMIN_TOKEN='your chosen token'` to `${XDG_CON
 
 The scanner runs [CodeCome](https://github.com/pruiz/CodeCome) on each target in `config/repos.txt`. It builds a Docker sandbox, then runs the selected phases:
 
-1. Profile the repository and its sandbox.
-2. Propose vulnerabilities.
-3. Challenge the proposals.
-4. Validate each one inside the sandbox.
-5. Develop a proof of concept that shows the impact.
-6. Write a local report under `runs/<target>/itemdb/`.
+1. Recon and sandbox setup.
+2. Hypothesis: write candidate findings.
+3. Counter-analysis: disprove or deduplicate candidates.
+4. Validation inside the sandbox.
+5. Exploit: build a proof of concept that shows the impact.
+6. Reporting: write a local report under `runs/<target>/itemdb/`.
+
+The dashboard adds one final step after CodeCome's six phases: **Submit to GitHub**.
 
 | Task | Command |
 | --- | --- |
@@ -102,7 +104,7 @@ If a restart interrupts a run, **Resume from phase N** in **Run details** contin
 
 Nothing reaches GitHub until it is sent. The submission step saves a preview for each eligible finding under `state/advisories/`, and the **Findings** page previews and sends a private report or draft advisory one finding at a time. Only a finding with a confirmed validation and saved evidence is eligible, and each finding is sent once. Turning off **Preview only (dry run)** lets the submission step send up to the saved number of reports per cycle without individual review.
 
-The Findings table separates the scanner verdict from the review and submission state. **Verdict** is the scanner's result after challenge and validation (`Pending`, `Confirmed`, `Exploited`, `Rejected`, `Duplicate`). **Review** tracks the operator decision and the GitHub submission step (`Awaiting review`, `Dismissed`, `Submitted`, `Blocked`). A rejected or duplicate finding is marked **Not reviewed** and is never eligible for submission. Advisory state and patch state, when present, appear in the finding details.
+The Findings table separates CodeCome's scan result from our final GitHub step. **Scan result** is the scanner's outcome after counter-analysis and validation (`Pending`, `Confirmed`, `Exploited`, `Rejected`, `Duplicate`). **GitHub** follows the finding from **Not submitted** through **Dismissed**, **Ready**, **Report created** or **Advisory created**, and then the advisory and pull request states (`Advisory draft`, `PR open`, `PR merged`, and so on). A rejected or duplicate finding is **Not eligible** and can never be submitted. Submission details appear in the expanded finding, and filters and search stay in the URL so the same list can be reloaded or shared.
 
 A report that GitHub rejects is not retried for six hours, and an uncertain outcome waits to be reconciled on **Findings**. If GitHub rejects a report because private vulnerability reporting is disabled, the finding is marked **Blocked**. The worker checks `.github/SECURITY.md`, `SECURITY.md` and `docs/SECURITY.md` in the repository and its owner's `.github` repository. When a security policy exists, the finding shows the policy link and no public issue is opened. Otherwise, if issues are enabled, the worker opens one public, detail-free issue asking an admin to enable private vulnerability reporting. Preview the finding again after a channel is enabled; automatic submission does not retry blocked findings.
 

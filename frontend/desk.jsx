@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ActionMenu, Accordion, Alert, BodyShort, Button, Dialog, Heading, Link, Pagination, ProgressBar, Select, Stepper, Switch, TextField } from '@navikt/ds-react';
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
-import { ExternalLink, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd } from './shared';
+import { ExternalLink, MarkdownText, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
 import { StageCards, stageNames } from './stages';
 import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ProviderKeys, modelChain } from './models';
@@ -11,13 +11,29 @@ const findingsPage = location.pathname !== '/';
 const title = findingsPage ? 'Findings' : 'Admin dashboard';
 const storageKey = 't4p-admin-token';
 const reviewNames = {
-  open: 'Awaiting review',
-  not_applicable: 'Not reviewed',
+  open: 'Not submitted',
+  not_applicable: 'Not eligible',
   submitted: 'Submitted',
   uncertain: 'Uncertain',
   in_flight: 'Submitting',
   blocked: 'Blocked',
   irrelevant: 'Dismissed',
+};
+const reviewOrder = ['open', 'in_flight', 'submitted', 'uncertain', 'blocked', 'irrelevant', 'not_applicable'];
+const advisoryNames = { draft: 'Advisory draft', published: 'Advisory published', closed: 'Advisory closed' };
+const releasePatchNames = {
+  preparing: 'Preparing patch', publishing: 'Publishing patch', revising: 'Revising patch',
+  proposal_ready: 'Patch ready', needs_review: 'Patch needs review',
+  retryable_error: 'Patch error', revision_failed: 'Patch failed',
+  pull_request_opened: 'PR open', pull_request_merged: 'PR merged',
+  pull_request_closed: 'PR closed', advisory_closed: 'Advisory closed',
+};
+const releaseTones = {
+  draft: 'info', published: 'success', closed: 'neutral',
+  preparing: 'info', publishing: 'info', revising: 'info', proposal_ready: 'info',
+  needs_review: 'warning', retryable_error: 'warning', revision_failed: 'danger',
+  pull_request_opened: 'info', pull_request_merged: 'success',
+  pull_request_closed: 'neutral', advisory_closed: 'neutral',
 };
 const blockedNames = {
   private_vulnerability_reporting_disabled: 'Private vulnerability reporting is disabled. A detail-free enablement issue was opened so the owner can turn it on.',
@@ -61,7 +77,27 @@ function forgetToken() {
   try {sessionStorage.removeItem(storageKey);} catch {}
 }
 
-function Submission({ item, request, change, busy }) {
+// The merged GitHub column follows CodeCome's scan result with our own final
+// step: submit an advisory and/or pull request. One status keeps the last
+// stages legible instead of spreading them over several look-alike columns.
+function releaseStatus(item) {
+  if (item.patch) return { label: releasePatchNames[item.patch] || item.patch, tone: releaseTones[item.patch] || 'info' };
+  if (item.github) return { label: advisoryNames[item.github] || item.github, tone: releaseTones[item.github] || 'info' };
+  if (item.review === 'submitted') {
+    const label = item.method === 'advisory' ? 'Advisory created' : item.method === 'report' ? 'Report created' : 'Submitted';
+    return { label, tone: 'success' };
+  }
+  if (item.review === 'in_flight') return { label: 'Submitting', tone: 'info' };
+  if (item.review === 'uncertain') return { label: 'Uncertain', tone: 'warning' };
+  if (item.review === 'blocked') return { label: 'Blocked', tone: 'danger' };
+  if (item.review === 'irrelevant') return { label: 'Dismissed', tone: 'neutral' };
+  if (item.review === 'not_applicable') return { label: 'Not eligible', tone: 'neutral' };
+  if (item.verified && item.summary) return { label: 'Ready', tone: 'info' };
+  if (item.verified) return { label: 'Report pending', tone: 'warning' };
+  return { label: 'Not ready', tone: 'neutral' };
+}
+
+function Submission({ item, request, change, busy, decision }) {
   const [mode, setMode] = useState('report'), [preview, setPreview] = useState(null), [advisory, setAdvisory] = useState('');
   const [loading, setLoading] = useState(false), [error, setError] = useState('');
   const identity = {repo: item.repo, id: item.id};
@@ -73,38 +109,64 @@ function Submission({ item, request, change, busy }) {
   }
   if (['uncertain', 'in_flight'].includes(item.review)) {
     const reconcile = ghsa => change('/api/submission/reconcile', {...identity, advisory: ghsa}, 'Submission record updated.');
-    return <section className="stack"><Heading level="4" size="small">Reconcile submission</Heading>
+    return <section className="stack"><Heading level="4" size="small">Reconcile GitHub submission</Heading>
       <BodyShort>Check GitHub before changing this record. An unresolved submission cannot be sent again.</BodyShort>
-      <div className="form-row"><TextField label="GitHub advisory ID" value={advisory} onChange={e => setAdvisory(e.target.value)}/>
-        <Button disabled={busy || !advisory.trim()} onClick={() => reconcile(advisory.trim())}>Verified submitted</Button>
-        <Button variant="secondary" disabled={busy} onClick={() => {if (confirm('Did you verify on GitHub that no report exists?')) reconcile('');}}>Verified not submitted</Button></div></section>;
+      <div className="form-row"><TextField size="small" label="GitHub advisory ID" value={advisory} onChange={e => setAdvisory(e.target.value)}/>
+        <Button size="small" disabled={busy || !advisory.trim()} onClick={() => reconcile(advisory.trim())}>Verified submitted</Button>
+        <Button size="small" variant="secondary" disabled={busy} onClick={() => {if (confirm('Did you verify on GitHub that no report exists?')) reconcile('');}}>Verified not submitted</Button></div></section>;
   }
-  if (!['open', 'blocked'].includes(item.review) || !item.verified) return null;
-  return <section className="stack">{item.review === 'blocked' && <Alert variant="warning" size="small">
-    <BodyShort>{blockedNames[item.blocked_reason] || 'GitHub would not accept a private report for this repository.'}</BodyShort>
-    {(item.policy_url || item.issue_url) && <div className="form-row">
-      {item.policy_url && <ExternalLink href={item.policy_url}>Repository security policy</ExternalLink>}
-      {item.issue_url && <ExternalLink href={item.issue_url}>Enablement issue</ExternalLink>}
-    </div>}
-  </Alert>}
-  <div className="form-row"><Select label="Submission type" disabled={busy || loading} value={mode} onChange={e => {setMode(e.target.value); setPreview(null);}}><option value="report">Private report</option><option value="advisory">Draft advisory</option></Select>
-    <Button variant="secondary" loading={loading} disabled={busy} onClick={prepare}>Preview submission</Button></div>
-    {error && <BodyShort role="alert">{error}</BodyShort>}
-    {preview && <><Heading level="4" size="small">GitHub payload for {item.repo}</Heading><pre className="finding-content">{JSON.stringify(preview.payload, null, 2)}</pre>
-      <div><Button disabled={busy} onClick={() => change('/api/submission/send', {...identity, mode, digest: preview.digest}, 'Submitted to GitHub.')}>{mode === 'report' ? 'Send private report' : 'Create draft advisory'}</Button></div></>}
+  const canSubmit = ['open', 'blocked'].includes(item.review) && item.verified;
+  const canDismiss = ['open', 'irrelevant'].includes(item.review);
+  if (!canSubmit && !canDismiss) return null;
+  return <section className="stack">
+    {item.review === 'blocked' && <Alert variant="warning" size="small">
+      <BodyShort>{blockedNames[item.blocked_reason] || 'GitHub would not accept a private report for this repository.'}</BodyShort>
+      {(item.policy_url || item.issue_url) && <div className="form-row">
+        {item.policy_url && <ExternalLink href={item.policy_url}>Repository security policy</ExternalLink>}
+        {item.issue_url && <ExternalLink href={item.issue_url}>Enablement issue</ExternalLink>}
+      </div>}
+    </Alert>}
+    {canSubmit && <>
+      {error && <BodyShort role="alert">{error}</BodyShort>}
+      {preview && <div className="submission-preview">
+        <Heading level="4" size="xsmall">GitHub payload for {item.repo}</Heading>
+        <pre className="finding-content">{JSON.stringify(preview.payload, null, 2)}</pre>
+      </div>}
+    </>}
+    <div className="finding-actions">
+      {canSubmit && <>
+        <Select className="submission-type" size="small" label="Submission type" hideLabel
+          disabled={busy || loading} value={mode} onChange={e => {setMode(e.target.value); setPreview(null);}}>
+          <option value="report">Submit as private report</option>
+          <option value="advisory">Submit as draft advisory</option>
+        </Select>
+        <Button size="small" variant="secondary" loading={loading} disabled={busy} onClick={prepare}>Preview submission</Button>
+        {preview && <Button size="small" disabled={busy}
+          onClick={() => change('/api/submission/send', {...identity, mode, digest: preview.digest}, 'Submitted to GitHub.')}>
+          {mode === 'report' ? 'Send private report' : 'Create draft advisory'}
+        </Button>}
+        <span className="finding-actions-spacer"/>
+      </>}
+      {canDismiss && <Button size="small" variant="secondary" data-color={decision === 'irrelevant' ? 'danger' : undefined}
+        className={decision === 'irrelevant' ? 'finding-dismiss' : undefined}
+        disabled={busy} onClick={() => change('/api/review', {repo: item.repo, id: item.id, decision}, `${item.id}: ${decision === 'open' ? 'Restored' : 'Dismissed'}`)}>
+        {decision === 'open' ? 'Restore finding' : 'Dismiss finding'}
+      </Button>}
+    </div>
   </section>;
 }
 
 function detailValue(key, value) {
-  if (key === 'created_at' || key === 'updated_at') return <Timestamp value={value}/>;
-  if (key === 'github' || key === 'patch') return <StatusTag value={value}/>;
+  if (['created_at', 'updated_at', 'submitted_at'].includes(key)) return <Timestamp value={value}/>;
+  if (key === 'github' || key === 'patch') return <StatusTag value={value} label={key === 'github' ? advisoryNames[value] || value : releasePatchNames[value] || value}
+    tone={releaseTones[value]}/>;
   return value;
 }
 
-// A saved finding proves the recon and proposal phases ran. Challenge and
-// validation are only marked complete when the verdict proves they finished;
-// a pending finding may still be waiting on either of them. Report and
-// submission are inferred from the saved report and the submission ledger.
+// A saved finding proves recon and hypothesis ran. Counter-analysis and
+// validation are only marked complete when the scan result proves they
+// finished; a pending finding may still be waiting on either of them.
+// Reporting and submission are inferred from the saved report and ledger.
 function findingPhaseProgress(item) {
   const completed = new Set([1, 2]);
   const terminal = item.state === 'Rejected' || item.state === 'Duplicate';
@@ -143,24 +205,31 @@ function findingProgressNote(item) {
       ? 'Rejected by the scanner. This finding is not eligible for reporting or submission.'
       : 'Closed as a duplicate by the scanner. This finding is not eligible for reporting or submission.';
   }
-  if (item.state === 'Pending') return 'Not validated yet. Challenge and sandbox validation results are still pending.';
+  if (item.state === 'Pending') return 'Validation is still running. Counter-analysis and sandbox results are pending.';
   if (item.review === 'submitted') return 'Submitted to GitHub.';
   if (item.review === 'in_flight') return 'Submission to GitHub is in progress.';
   if (item.review === 'uncertain') return 'Submission outcome is uncertain. Check GitHub and reconcile it here.';
   if (item.review === 'blocked') return 'GitHub submission is blocked for this repository.';
-  if (item.review === 'irrelevant') return 'Dismissed during review. It will not be submitted.';
-  if (item.verified && item.summary) return 'Validated with saved evidence. Ready for GitHub submission.';
-  if (item.verified) return 'Validated with saved evidence. The local report is not complete yet.';
-  return 'Not verified with saved evidence. It cannot be submitted.';
+  if (item.review === 'irrelevant') return 'Dismissed. It will not be submitted.';
+  if (item.verified && item.summary) return 'Validated with saved evidence. Ready to submit to GitHub.';
+  if (item.verified) return 'Validated with saved evidence. The report is not written yet.';
+  return 'No verified evidence. It cannot be submitted.';
 }
 
 function FindingProgress({ item }) {
   const { completed, active } = findingPhaseProgress(item);
+  const running = item.state === 'Pending' || item.review === 'in_flight';
   return <section className="finding-stepper">
     <div className="finding-stepper-scroll">
-      <Stepper aria-label="Scan phases" orientation="horizontal" activeStep={active}>
-        {stageNames.map((name, index) => <Stepper.Step key={name} interactive={false}
-          completed={completed.has(index + 1)}>{name}</Stepper.Step>)}
+      <Stepper aria-label="Scan and submission phases" orientation="horizontal" activeStep={active}>
+        {stageNames.map((name, index) => {
+          const current = index + 1 === active;
+          return <Stepper.Step key={name} interactive={false} completed={completed.has(index + 1)}>
+            {current && running
+              ? <span className="working stepper-working"><span className="spinner" aria-hidden="true"/>{name}</span>
+              : name}
+          </Stepper.Step>;
+        })}
       </Stepper>
     </div>
     <BodyShort size="small" className="muted">{findingProgressNote(item)}</BodyShort>
@@ -169,17 +238,19 @@ function FindingProgress({ item }) {
 
 function FindingDetail({ item, change, busy, request }) {
   const fields = [['Severity', 'severity'], ['Confidence', 'confidence'], ['Category', 'category'], ['CWE', 'cwe'], ['Language', 'language'],
-    ['Created', 'created_at'], ['Updated', 'updated_at'], ['Advisory state', 'github'], ['Patch state', 'patch']];
+    ['Created', 'created_at'], ['Updated', 'updated_at'], ['Submitted', 'submitted_at'], ['Advisory state', 'github'], ['Pull request', 'patch'], ['Patch step', 'patch_step']];
   const decision = item.review === 'open' ? 'irrelevant' : 'open';
   return <div className="detail-body">
     <Heading level="3" size="small">{item.id}: {item.title}</Heading>
     <FindingProgress item={item}/>
-    {['summary', 'remediation idea'].map(key => item[key] && <section key={key}><strong>{key === 'summary' ? 'Summary' : 'Remediation idea'}</strong><BodyShort className="report-text">{item[key]}</BodyShort></section>)}
+    {['summary', 'remediation idea'].map(key => item[key] && <section key={key} className="finding-report-section">
+      <Heading level="4" size="xsmall">{key === 'summary' ? 'Summary' : 'Remediation idea'}</Heading>
+      <MarkdownText>{item[key]}</MarkdownText>
+    </section>)}
     <dl className="record-fields">{fields.map(([label, key]) => item[key] && <div key={key}><dt>{label}</dt><dd>{detailValue(key, item[key])}</dd></div>)}</dl>
     {item.advisory && <ExternalLink href={`https://github.com/${item.repo}/security/advisories/${item.advisory}`}>{item.advisory}</ExternalLink>}
     {item.pull && <ExternalLink href={item.pull}>Open patch pull request</ExternalLink>}
-    {['open', 'irrelevant'].includes(item.review) && <div><Button size="small" variant="secondary" disabled={busy} onClick={() => change('/api/review', {repo: item.repo, id: item.id, decision}, `${item.id}: ${reviewNames[decision]}`)}>{decision === 'open' ? 'Restore to open' : 'Mark irrelevant'}</Button></div>}
-    <Submission item={item} change={change} busy={busy} request={request}/>
+    <Submission item={item} change={change} busy={busy} request={request} decision={decision}/>
   </div>;
 }
 
@@ -252,6 +323,21 @@ function stageName(phase) {
   return name ? `Phase ${phase}: ${name}` : 'Unknown stage';
 }
 
+// The scanner logs a running and a done event for every phase, so the raw
+// history repeats the same instant at the end of one stage and the start of
+// the next. Collapse it to one row per stage and keep only its completion time.
+function compactStages(run) {
+  const latest = new Map();
+  for (const event of run?.history || []) {
+    if (event && event.phase !== undefined && event.phase !== null) latest.set(String(event.phase), event);
+  }
+  return ['', '1', '2', '3', '4', '5', '6'].filter(key => latest.has(key)).map(key => ({
+    ...latest.get(key),
+    key,
+    name: key ? stageNames[Number(key) - 1] || `Phase ${key}` : 'Prepare workspace',
+  }));
+}
+
 const resumePoint = run => run?.phase ? stageName(run.phase) : 'the start of the run';
 
 function Activity({ row, queued }) {
@@ -269,7 +355,11 @@ function Activity({ row, queued }) {
 
 function RunDetails({ row, queued, busy, change, close }) {
   const run = row.run;
-  const latest = run?.history?.length ? run.history.length - 1 : -1;
+  const stages = compactStages(run);
+  const current = stages.length ? stages[stages.length - 1].key : '';
+  const currentIndex = stages.findIndex(stage => stage.key === current);
+  const activeStep = run && stages.length > 0 && !(run.state === 'done' && !run.running)
+    ? Math.max(1, currentIndex + 1) : stages.length + 1;
   async function resume() {
     const start = resumePoint(run);
     if (window.confirm(`Resume ${row.repo} from ${start}? The scanner continues with the phases saved for this target.`)
@@ -284,23 +374,24 @@ function RunDetails({ row, queued, busy, change, close }) {
       <Dialog.Body><div className="stack" aria-live="polite">
         {queued && !run && <BodyShort><span className="working"><span className="spinner" aria-hidden="true"/>Waiting in the scanner queue</span></BodyShort>}
         {run?.started_at && <BodyShort size="small" className="muted">Started <Timestamp value={run.started_at}/></BodyShort>}
-        {run ? <>
-          <dl className="record-fields">
-            <div><dt>Stage</dt><dd>
-              {run.state === 'running'
-                ? <span className="working"><span className="spinner" aria-hidden="true" />{stageName(run.phase)}</span>
-                : stageName(run.phase)}
-            </dd></div>
-            <div><dt>State</dt><dd>{runStateNames[run.state] || run.state}</dd></div>
-            {run.ts && <div><dt>Updated</dt><dd><Timestamp value={run.ts}/></dd></div>}
-          </dl>
-          <Heading level="3" size="small">Stage history</Heading>
-          <ol className="run-timeline">{run.history.map((event, index) => <li key={`${event.ts || ''}:${index}`}
-            className={index === latest && run.state === 'running' ? 'is-current' : undefined}>
-            <span>{stageName(event.phase)}</span>
-            <small>{index === latest && run.state === 'running' && <span className="spinner" aria-hidden="true"/>}
-              {runStateNames[event.state] || event.state}{event.ts ? <> · <Timestamp value={event.ts}/></> : ''}</small>
-          </li>)}</ol>
+        {run && stages.length > 0 ? <>
+          <Stepper aria-label="Scan stages" orientation="vertical" activeStep={activeStep}>
+            {stages.map(stage => {
+              const running = stage.state === 'running' && run.running;
+              const interrupted = stage.state === 'running' && !run.running;
+              const failed = stage.state === 'failed';
+              return <Stepper.Step key={stage.key || 'prepare'} interactive={false} completed={stage.state === 'done'}>
+                <span className={`run-stage${failed ? ' is-failed' : ''}${interrupted ? ' is-interrupted' : ''}`}>
+                  <span className="run-stage-name">{stage.name}</span>
+                  <small className="run-stage-meta">
+                    {running && <span className="spinner" aria-hidden="true"/>}
+                    <span>{running ? 'Running' : failed ? 'Failed' : interrupted ? 'Interrupted' : 'Completed'}</span>
+                    {!running && !interrupted && stage.ts && <> · <Timestamp value={stage.ts}/></>}
+                  </small>
+                </span>
+              </Stepper.Step>;
+            })}
+          </Stepper>
         </> : <BodyShort>No scan stage has been recorded for this target yet. Start it with Run now, or wait for the scanner.</BodyShort>}
       </div></Dialog.Body>
       {run?.state === 'interrupted' && <Dialog.Footer>
@@ -319,12 +410,26 @@ function deletionSummary(repo, result) {
   return `Deleted ${repo}: ${parts.length ? parts.join(', ') : 'nothing was left to delete'}.`;
 }
 
+const findingFilterValues = new Set(['active', 'all', ...reviewOrder, ...Object.keys(findingStates)]);
+
+function findingsUrlState() {
+  const params = new URLSearchParams(location.search);
+  const filter = params.get('filter');
+  const page = Number(params.get('page'));
+  return {
+    query: params.get('q') || params.get('project') || '',
+    filter: findingsPage && findingFilterValues.has(filter) ? filter : 'active',
+    page: findingsPage && Number.isInteger(page) && page > 1 ? page : 1,
+  };
+}
+
 function Records({ data, busy, change, request, message }) {
-  const [query, setQuery] = useState(() => new URLSearchParams(location.search).get('project') || '');
-  const [filter, setFilter] = useState('active');
+  const initialUrl = useState(findingsUrlState)[0];
+  const [query, setQuery] = useState(initialUrl.query);
+  const [filter, setFilter] = useState(initialUrl.filter);
   const [sortOrder, setSort] = useState([{columnId: findingsPage ? 'created_at' : 'repo', direction: findingsPage ? 'desc' : 'asc'}]);
   const [expanded, setExpanded] = useState([]);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(initialUrl.page);
   const [target, setTarget] = useState('');
   const [editing, setEditing] = useState(null);
   const [inspecting, setInspecting] = useState(null);
@@ -364,9 +469,12 @@ function Records({ data, busy, change, request, message }) {
   const columns = findingsPage ? [
     {id: 'title', header: 'Finding', isRowHeader: true, width: {defaultValue: 340, grow: 3}, bodyCell: r => <span className="cell-stack"><strong>{r.title}</strong><small>{r.id}</small></span>},
     {id: 'repo', header: 'Project', width: {defaultValue: 240, grow: 1}},
-    {id: 'state', header: 'Verdict', width: {defaultValue: 128, autoResizeOnce: true, resizeMin: 96, resizeMax: 160}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
-    {id: 'review', header: 'Review', width: {defaultValue: 160, autoResizeOnce: true, resizeMin: 120, resizeMax: 200}, bodyCell: r => <StatusTag value={r.review} label={reviewNames[r.review] || r.review}/>},
-    {id: 'created_at', header: 'Created', align: 'right', width: {defaultValue: 144, autoResizeOnce: true, resizeMin: 104, resizeMax: 184},
+    {id: 'state', header: 'Scan result', width: {defaultValue: 128, autoResizeOnce: true, resizeMin: 96, resizeMax: 160}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
+    {id: 'review', header: 'GitHub', width: {defaultValue: 160, autoResizeOnce: true, resizeMin: 120, resizeMax: 200}, bodyCell: r => {
+      const release = releaseStatus(r);
+      return <StatusTag value={r.review} label={release.label} tone={release.tone}/>;
+    }},
+    {id: 'created_at', header: 'Created', align: 'right', width: {defaultValue: 168, autoResizeOnce: true, resizeMin: 140, resizeMax: 220},
       bodyCell: r => r.created_at ? <Timestamp value={r.created_at}/> : 'Unknown'},
   ] : [
     {id: 'repo', header: 'Project', isRowHeader: true, width: {defaultValue: 280, grow: 1}, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
@@ -406,17 +514,27 @@ function Records({ data, busy, change, request, message }) {
     .sort((a, b) => compareGridRows(a, b, sortOrder, r => r, idFor));
   const pages = Math.max(1, Math.ceil(rows.length / 20));
   const current = Math.min(page, pages);
+  useEffect(() => {
+    if (!findingsPage) return;
+    const params = new URLSearchParams(location.search);
+    params.delete('project');
+    if (query.trim()) params.set('q', query.trim()); else params.delete('q');
+    if (filter !== 'active') params.set('filter', filter); else params.delete('filter');
+    if (current > 1) params.set('page', String(current)); else params.delete('page');
+    const next = `${location.pathname}${params.toString() ? `?${params}` : ''}`;
+    if (next !== `${location.pathname}${location.search}`) history.replaceState(null, '', next);
+  }, [query, filter, current]);
   const label = findingsPage ? 'Findings' : 'Projects';
   const detailsPanel = {expandedRowIds: expanded, onExpandedRowIdsChange: setExpanded, getContent: item => <FindingDetail key={idFor(item)} item={item} busy={busy} change={change} request={request}/>};
   return <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'}
-    description={findingsPage ? 'Verdict is the scanner result after challenge and validation. Review is the operator decision and the GitHub submission step, not the advisory state.' : undefined}
+    description={findingsPage ? 'Scan result is the CodeCome outcome after counter-analysis and validation. GitHub is the final step: submit a report, then watch the advisory and pull request. Filters and search stay in the URL so a reload or shared link keeps the same list.' : undefined}
     action={!findingsPage && <SpendTotal amount={data.total_spend_usd}/>}>
     <FilterableGrid label={label} className={findingsPage ? undefined : 'project-grid'} query={query} onQueryChange={q => {setQuery(q); setPage(1);}} data={rows.slice((current - 1) * 20, current * 20)} columns={gridColumns}
       filters={findingsPage && <Select size="small" label="Filter findings" hideLabel value={filter} onChange={e => {setFilter(e.target.value); setPage(1);}}>
         <option value="active">Active findings</option>
         <option value="all">All statuses</option>
-        <optgroup label="Review">{Object.entries(reviewNames).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</optgroup>
-        <optgroup label="Verdict">{Object.entries(findingStates).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</optgroup>
+        <optgroup label="GitHub">{reviewOrder.map(key => <option value={key} key={key}>{reviewNames[key]}</option>)}</optgroup>
+        <optgroup label="Scan result">{Object.entries(findingStates).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</optgroup>
       </Select>}
       defaultSettings={gridDefaults(gridColumns)} getRowId={idFor} tableProps={{layout: 'fixed', sorting: {sortOrder, onSortOrderChange: value => {setSort(value); setPage(1);}}, ...(findingsPage && {detailsPanel}), emptyContent: `No matching ${label.toLowerCase()}.`}} />
     {pages > 1 && <Pagination className="findings-pagination" page={current} count={pages} onPageChange={setPage} srHeading={{tag: 'h2', text: 'Record pages'}} />}

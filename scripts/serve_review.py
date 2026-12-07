@@ -47,7 +47,7 @@ WRITE_ROUTES = SUBMISSION_ROUTES | {
 }
 API_ROUTES = WRITE_ROUTES | {'/api/inventory', '/api/models'}
 SECTIONS = {
-    'reviews': ('Review decisions', {'irrelevant': 'Irrelevant'}),
+    'reviews': ('Review decisions', {'irrelevant': 'Dismissed'}),
     'submissions': ('Submissions', {
         'submitted': 'Submitted', 'in_flight': 'In progress',
         'uncertain': 'Submission uncertain', 'failed': 'Failed', 'blocked': 'Blocked',

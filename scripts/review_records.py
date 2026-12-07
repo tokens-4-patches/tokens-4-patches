@@ -17,6 +17,26 @@ from spend import total_project_spend
 
 STATES = ('PENDING', 'CONFIRMED', 'EXPLOITED', 'REJECTED', 'DUPLICATE')
 FIELDS = ('title', 'severity', 'confidence', 'category', 'cwe', 'language', 'created_at', 'updated_at')
+DATE_ONLY = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
+def report_timestamp(value, path):
+    """Keep a date-only report header but borrow the file time for display.
+
+    CodeCome writes ``created_at`` and ``updated_at`` as calendar dates. The
+    dashboard shows the time too, so use the report file's modification time
+    for the wall clock while preserving the recorded date. A full timestamp in
+    the header always wins.
+    """
+    text = str(value or '').strip()
+    if not DATE_ONLY.fullmatch(text):
+        return text
+    try:
+        day = datetime.strptime(text, '%Y-%m-%d').date()
+        modified = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).astimezone()
+    except (OSError, ValueError):
+        return text
+    return modified.replace(year=day.year, month=day.month, day=day.day).isoformat(timespec='seconds')
 
 
 def saved_findings(root):
@@ -62,6 +82,9 @@ def saved_findings(root):
             for heading, text in re.findall(r'^#{1,3} ([^\n]+)\n(.*?)(?=^#{1,3} |\Z)', report, re.M | re.S):
                 if heading.strip().lower() in ('summary', 'remediation idea'):
                     fields[heading.strip().lower()] = text.strip()[:6000]
+            for field in ('created_at', 'updated_at'):
+                if field in fields:
+                    fields[field] = report_timestamp(fields[field], file)
             rows.append(dict(fields, repo=repo, id=fid, state=file.parent.name.title()))
     return rows
 
@@ -99,6 +122,12 @@ def inventory(root, db, jobs=None):
                 value = entry.get(field)
                 if isinstance(value, str):
                     row[field] = value
+        method = entry.get('method')
+        if method in ('report', 'advisory'):
+            row['method'] = method
+        submitted = entry.get('at')
+        if status == 'submitted' and isinstance(submitted, str):
+            row['submitted_at'] = submitted
         ghsa = entry.get('ghsa_id')
         if isinstance(ghsa, str) and re.fullmatch(r'GHSA-[a-z0-9]{4}(?:-[a-z0-9]{4}){2}', ghsa):
             row['advisory'] = ghsa
@@ -107,7 +136,11 @@ def inventory(root, db, jobs=None):
                 row['github'] = synced.get('state')
                 patch = patches.get(f"{row['repo']}#{ghsa}", {})
                 if patch and patch.get('fork') == synced.get('private_fork'):
-                    row['patch'] = patch.get('step') or patch.get('status')
+                    status = patch.get('status')
+                    row['patch'] = status if isinstance(status, str) and status else patch.get('step')
+                    step = patch.get('step')
+                    if isinstance(step, str) and step:
+                        row['patch_step'] = step
                     url = patch.get('url')
                     if isinstance(url, str) and re.fullmatch(r'https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9]\d*', url):
                         row['pull'] = url

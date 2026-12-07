@@ -81,7 +81,7 @@ class FindingsReviewTest(unittest.TestCase):
         status, _, page = self.request()
         self.assertEqual(status, 200)
         self.assertIn('Submitted</th><td>2', page)
-        self.assertIn('Irrelevant</th><td>1', page)
+        self.assertIn('Dismissed</th><td>1', page)
         self.assertEqual(page.count('Other or unknown</th><td>1'), 2)
         self.assertNotIn(marker, page)
         self.assertEqual(self.db.read_bytes(), original)
@@ -105,7 +105,7 @@ class FindingsReviewTest(unittest.TestCase):
             writer.commit()
             status, _, page = self.request()
             self.assertEqual(status, 200)
-            self.assertIn('Irrelevant</th><td>1', page)
+            self.assertIn('Dismissed</th><td>1', page)
 
     def test_routes_and_methods(self):
         self.assertEqual(self.request('GET', headers={'Host': 'nonlocal.invalid'})[0], 403)
@@ -145,6 +145,47 @@ class FindingsReviewTest(unittest.TestCase):
         rows = review_records.inventory(root, self.db)['findings']
         self.assertEqual({row['state'] for row in rows}, {'Rejected', 'Duplicate'})
         self.assertEqual({row['review'] for row in rows}, {'not_applicable'})
+
+    def test_date_only_timestamps_keep_the_report_time_and_submission_method(self):
+        root = self.db.parent
+        work = root / 'runs/project'
+        directory = work / 'itemdb/findings/CONFIRMED'
+        directory.mkdir(parents=True)
+        (work / 'meta.json').write_text('{"repo":"owner/project"}')
+        today = datetime.now().date().isoformat()
+        finding = directory / 'CC-01-example.md'
+        finding.write_text(
+            f'---\nid: CC-01\nstatus: CONFIRMED\ncreated_at: "{today}"\n'
+            f'updated_at: "{today}"\ntitle: Example\n---\n## Summary\nExample.\n')
+        row = review_records.inventory(root, self.db)['findings'][0]
+        # The report only records a date; the dashboard also shows a time.
+        self.assertRegex(row['created_at'], r'T\d{2}:\d{2}:\d{2}')
+        self.assertEqual(row['created_at'][:10], today)
+        self.assertEqual(row['updated_at'][:10], today)
+
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute('CREATE TABLE submissions (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)')
+            db.execute('CREATE TABLE github_status (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)')
+            db.execute('CREATE TABLE private_patches (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)')
+            db.execute('INSERT INTO submissions VALUES (?, ?)', (
+                'owner/project#CC-01',
+                json.dumps({'status': 'submitted', 'method': 'advisory',
+                            'at': '2026-04-05T06:07:08Z',
+                            'ghsa_id': 'GHSA-2345-6789-cfgh'})))
+            db.execute('INSERT INTO github_status VALUES (?, ?)', (
+                'owner/project#CC-01',
+                json.dumps({'ghsa_id': 'GHSA-2345-6789-cfgh', 'state': 'draft',
+                            'private_fork': 'owner/project-ghsa-2345-6789-cfgh'})))
+            db.execute('INSERT INTO private_patches VALUES (?, ?)', (
+                'owner/project#GHSA-2345-6789-cfgh',
+                json.dumps({'status': 'pull_request_opened', 'step': 'Draft pull request opened',
+                            'fork': 'owner/project-ghsa-2345-6789-cfgh'})))
+            db.commit()
+        row = review_records.inventory(root, self.db)['findings'][0]
+        self.assertEqual(row['method'], 'advisory')
+        self.assertEqual(row['submitted_at'], '2026-04-05T06:07:08Z')
+        self.assertEqual(row['patch'], 'pull_request_opened')
+        self.assertEqual(row['patch_step'], 'Draft pull request opened')
 
     def test_private_desk_indexes_findings_and_persists_only_authorized_changes(self):
         root = self.db.parent
