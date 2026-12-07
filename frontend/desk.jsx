@@ -449,54 +449,65 @@ function Records({ data, busy, change, request, message }) {
 
 const rateNames = {core: 'REST core', search: 'Search', code_search: 'Code search', graphql: 'GraphQL'};
 const rateOrder = ['core', 'search', 'code_search', 'graphql'];
+const planNames = {lite: 'Lite', pro: 'Pro', max: 'Max'};
+const planWindows = [['five_hour', '5-hour quota'], ['weekly', 'Weekly quota'], ['monthly_tools', 'Monthly tool calls']];
 
-function GithubRateLimit({ data }) {
-  const resources = data?.resources && typeof data.resources === 'object' ? data.resources : {};
-  const core = resources.core;
-  if (!core) return null;
-  const limit = Number(core.limit) || 0;
-  const used = Number.isFinite(core.used) ? core.used : Math.max(0, limit - (Number(core.remaining) || 0));
-  const percent = limit ? Math.min(100, (used / limit) * 100) : 0;
+function LimitRow({ label, used, total, remaining, reset, note, title, ariaLabel = label }) {
+  const max = Number(total) || 0;
+  const value = Number.isFinite(used) ? used : Math.max(0, max - (Number(remaining) || 0));
+  const percent = max ? Math.min(100, (value / max) * 100) : 0;
   const tone = percent >= 90 ? 'danger' : percent >= 70 ? 'warning' : 'info';
+  return <div className="limit-row" title={title}>
+    <span className="limit-label">{label}</span>
+    <div className="limit-progress">
+      {max > 0 && <ProgressBar size="small" value={value} valueMax={max} data-color={tone} aria-label={ariaLabel}/>}
+    </div>
+    <span className="limit-detail">
+      {max > 0 ? `${percent.toFixed(0)}% · ${value.toLocaleString()} / ${max.toLocaleString()}` : 'No limit reported'}
+      {reset ? <> · resets <Timestamp value={reset}/></> : null}
+      {note ? ` · ${note}` : null}
+    </span>
+  </div>;
+}
+
+function Limits({ github, zai }) {
+  const resources = github?.resources && typeof github.resources === 'object' ? github.resources : {};
+  const core = resources.core;
+  const limits = zai?.limits && typeof zai.limits === 'object' ? zai.limits : {};
+  const zaiRows = planWindows.filter(([key]) => limits[key]);
+  const hasZai = zaiRows.length > 0 || zai?.error;
+  if (!core && !hasZai) return null;
+  const level = zai?.plan?.level;
+  const plan = level ? `${planNames[String(level).toLowerCase()] || level} plan` : 'Coding Plan';
   const detail = rateOrder.filter(name => resources[name]).map(name => {
     const item = resources[name];
     return `${rateNames[name]}: ${Number(item.used || 0).toLocaleString()}/${Number(item.limit || 0).toLocaleString()}`;
   }).join(' · ');
-  return <div className="rate-limit-footer" title={`${detail}${data.source === 'live' ? '' : ' (estimated)'}`}>
-    <span>GitHub API</span>
-    <ProgressBar size="small" value={used} valueMax={limit} data-color={tone} aria-label="GitHub REST core rate limit"/>
-    <span>{used.toLocaleString()} / {limit.toLocaleString()}{core.reset ? <> · resets <Timestamp value={core.reset * 1000}/></> : null}{data.source === 'live' ? '' : ' · estimate'}</span>
-  </div>;
-}
-
-const planNames = {lite: 'Lite', pro: 'Pro', max: 'Max'};
-const planWindows = [['five_hour', '5-hour quota'], ['weekly', 'Weekly quota'], ['monthly_tools', 'Monthly tool calls']];
-
-function UsageWindow({ item }) {
-  const total = Number(item.total) || 0;
-  const used = Number.isFinite(item.used) ? item.used : Math.max(0, total - (Number(item.remaining) || 0));
-  const percent = Number.isFinite(item.percentage) ? item.percentage : total ? (used / total) * 100 : 0;
-  const tone = percent >= 90 ? 'danger' : percent >= 70 ? 'warning' : 'info';
-  return <div className="plan-usage-row">
-    <span className="plan-usage-label">{item.label}</span>
-    {total > 0 && <ProgressBar size="small" value={used} valueMax={total} data-color={tone} aria-label={`Z.AI ${item.label}`}/>}
-    <span className="plan-usage-detail">{percent.toFixed(0)}%{total > 0 ? ` · ${used.toLocaleString()} / ${total.toLocaleString()}` : ''}{item.reset ? <> · resets <Timestamp value={item.reset}/></> : null}</span>
-  </div>;
-}
-
-function ZaiUsage({ data }) {
-  const limits = data?.limits && typeof data.limits === 'object' ? data.limits : {};
-  const rows = planWindows.filter(([key]) => limits[key]);
-  if (!rows.length && !data?.error) return null;
-  const level = data.plan?.level;
-  const plan = level ? `${planNames[String(level).toLowerCase()] || level} plan` : 'Coding Plan';
-  return <Panel title="Z.AI Coding Plan" description="Quota from the Coding Plan monitor API. The scanner service refreshes it; the key never reaches this page.">
-    <div className="plan-usage">
-      <BodyShort size="small" className="muted">{plan}{data.updated_at ? <> · sampled <Timestamp value={data.updated_at * 1000}/></> : null}</BodyShort>
-      {rows.map(([key]) => <UsageWindow key={key} item={limits[key]}/>)}
-      {data.error && <BodyShort size="small" role="alert">{data.error}{data.source === 'live' ? ' Showing the last successful sample.' : ''}</BodyShort>}
-    </div>
-  </Panel>;
+  return <section className="limits-footer" aria-label="API limits">
+    {core && <section className="limits-group" aria-label="GitHub API limits">
+      <div className="limits-heading"><span>GitHub API</span></div>
+      <div className="limits-body"><div className="limits-rows">
+        <LimitRow label={rateNames.core} used={core.used} total={core.limit} remaining={core.remaining}
+          reset={core.reset ? core.reset * 1000 : null} note={github.source === 'live' ? null : 'estimate'}
+          ariaLabel="GitHub REST core rate limit"
+          title={`${detail}${github.source === 'live' ? '' : ' (estimated)'}`}/>
+      </div></div>
+    </section>}
+    {hasZai && <section className="limits-group" aria-label="Z.AI Coding Plan limits">
+      <div className="limits-heading">
+        <span>Z.AI Coding Plan</span>
+        <small>{plan}{zai.updated_at ? <> · sampled <Timestamp value={zai.updated_at * 1000}/></> : null}</small>
+      </div>
+      <div className="limits-body">
+        {zaiRows.length > 0 && <div className="limits-rows">{zaiRows.map(([key]) => {
+          const item = limits[key];
+          return <LimitRow key={key} label={item.label} used={item.used} total={item.total}
+            remaining={item.remaining} reset={item.reset} ariaLabel={`Z.AI ${item.label}`}/>;
+        })}</div>}
+        {zai.error && <BodyShort size="small" role="alert">{zai.error}{zai.source === 'live' ? ' Showing the last successful sample.' : ''}</BodyShort>}
+      </div>
+    </section>}
+  </section>;
 }
 
 function GithubSettings({ saved, preview, change, busy }) {
@@ -558,7 +569,7 @@ function Desk() {
       action={data && <div className="table-actions"><Button variant="secondary" loading={busy} onClick={() => refresh()}>Refresh</Button><Button variant="tertiary" disabled={busy} onClick={lock}>Lock</Button></div>}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <PatchJobs jobs={data.patch_jobs}/>}{!findingsPage && <ZaiUsage data={data.zai_usage}/>}{!findingsPage && <Accordion className="settings-accordion">
+      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <PatchJobs jobs={data.patch_jobs}/>}{!findingsPage && <Accordion className="settings-accordion">
         <Accordion.Item>
           <Accordion.Header>Settings</Accordion.Header>
           <Accordion.Content>
@@ -572,7 +583,7 @@ function Desk() {
             <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/>
           </Accordion.Content>
         </Accordion.Item>
-      </Accordion>}{!findingsPage && <GithubRateLimit data={data.github_rate}/>}</ModelCatalogProvider>}
+      </Accordion>}{!findingsPage && <Limits github={data.github_rate} zai={data.zai_usage}/>}</ModelCatalogProvider>}
   </Shell>;
 }
 createRoot(document.getElementById('root')).render(<Desk/>);
