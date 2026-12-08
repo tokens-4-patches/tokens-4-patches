@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BodyShort, Button, Checkbox, Heading, HGrid, Select } from '@navikt/ds-react';
+import { BodyShort, Button, Checkbox, Heading, HGrid, HStack, Select } from '@navikt/ds-react';
 import { TrashIcon } from '@navikt/aksel-icons';
 import { ModelPicker, modelChain } from './models';
 import { AutosaveStatus, useAutosave } from './autosave.jsx';
@@ -57,13 +57,12 @@ function PhaseModel({ phase, name, saved, inherited, save, control }) {
       </div>}
     </div>
     {editorOpen && <div ref={editor} className="stage-model-editor" onBlur={leaveEditor}>
-      <div className="stage-model-editor-row">
-        <ModelPicker label={`${name} models`} description="Models are tried in order of selection."
+      <HStack className="stage-model-editor-row" gap="space-12" align="end">
+        <ModelPicker label={`${name} models`} description="Models are tried in order of selection." showChain={false}
           value={value} onChange={changeModels}/>
         <Button type="button" size="small" variant="tertiary" data-color="danger" className="stage-model-clear"
-          icon={<TrashIcon aria-hidden/>} title="Clear model override" aria-label="Clear model override"
-          onClick={() => changeModels([])}/>
-      </div>
+          icon={<TrashIcon aria-hidden/>} onClick={() => changeModels([])}>Clear</Button>
+      </HStack>
     </div>}
   </section>;
 }

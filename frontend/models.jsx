@@ -174,7 +174,7 @@ function createdOption(text) {
  * their order and newly selected models append.  Removing and re-adding a chip
  * is how a priority is changed today.
  */
-export function ModelPicker({value, onChange, label, description, className = '', ...props}) {
+export function ModelPicker({value, onChange, label, description, className = '', showChain = true, ...props}) {
   const {entries} = useModelCatalog();
   const values = useMemo(() => modelChain(value), [value]);
   const field = useRef(null);
@@ -221,7 +221,7 @@ export function ModelPicker({value, onChange, label, description, className = ''
 
   return <div className={`model-picker ${className}`} {...props}>
     <winnow-combobox ref={field} label={label} placeholder="Search models, or type entrypoint/model"/>
-    {values.length > 1 && <BodyShort size="small" className="model-chain-order">
+    {showChain && values.length > 1 && <BodyShort size="small" className="model-chain-order">
       Tried in order: {values.map((model, index) => <React.Fragment key={model}>{index ? ' → ' : ''}{model}</React.Fragment>)}
     </BodyShort>}
   </div>;
