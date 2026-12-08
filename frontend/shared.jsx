@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Alert, BodyShort, Button, Dialog, Heading, Link, Provider, Tag } from "@navikt/ds-react";
 import { MoonIcon, SunIcon } from "@navikt/aksel-icons";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -107,6 +107,38 @@ export function Panel({ title, description, children, className = "", action }) 
 
 export function Notice({ message }) {
   return message ? <Alert variant={message.error ? "error" : "success"} size="small" role="status">{message.text}</Alert> : null;
+}
+
+/**
+ * Promise-based confirmation using the design system's Dialog instead of the
+ * browser's confirm(). Render the returned dialog beside the control.
+ *
+ *   const [confirm, confirmDialog] = useConfirmDialog();
+ *   if (await confirm({title: "Remove ...", danger: true})) remove();
+ *   return <>{...}{confirmDialog}</>;
+ */
+export function useConfirmDialog() {
+  const [request, setRequest] = useState(null);
+  const confirm = useCallback(options => new Promise(resolve => setRequest({...options, resolve})), []);
+  function finish(result) {
+    if (!request) return;
+    request.resolve(result);
+    setRequest(null);
+  }
+  const dialog = request ? <Dialog open onOpenChange={open => {if (!open) finish(false);}}>
+    <Dialog.Popup>
+      <Dialog.Header><Dialog.Title>{request.title}</Dialog.Title>
+        {request.description && <Dialog.Description>{request.description}</Dialog.Description>}
+      </Dialog.Header>
+      <Dialog.Footer>
+        <Button variant="secondary" onClick={() => finish(false)}>{request.cancelLabel || "Cancel"}</Button>
+        <Button variant={request.danger ? "danger" : "primary"} onClick={() => finish(true)}>
+          {request.confirmLabel || "Continue"}
+        </Button>
+      </Dialog.Footer>
+    </Dialog.Popup>
+  </Dialog> : null;
+  return [confirm, dialog];
 }
 
 export function ExternalLink({ href, children }) {

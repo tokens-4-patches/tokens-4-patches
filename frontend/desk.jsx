@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ActionMenu, Accordion, Alert, BodyShort, Button, Dialog, Heading, Link, Pagination, ProgressBar, Select, Switch, TextField } from '@navikt/ds-react';
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
-import { ExternalLink, MarkdownText, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd } from './shared';
+import { ExternalLink, MarkdownText, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd, useConfirmDialog } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
 import { StageCards, stageNames } from './stages';
 import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ProviderKeys, modelChain } from './models';
@@ -103,6 +103,7 @@ function releaseStatus(item) {
 function Submission({ item, request, change, busy, decision }) {
   const [mode, setMode] = useState('report'), [preview, setPreview] = useState(null), [advisory, setAdvisory] = useState('');
   const [loading, setLoading] = useState(false), [error, setError] = useState('');
+  const [confirm, confirmDialog] = useConfirmDialog();
   const identity = {repo: item.repo, id: item.id};
   async function prepare() {
     setLoading(true); setError(''); setPreview(null);
@@ -116,7 +117,10 @@ function Submission({ item, request, change, busy, decision }) {
       <BodyShort>Check GitHub before changing this record. An unresolved submission cannot be sent again.</BodyShort>
       <div className="form-row"><TextField size="small" label="GitHub advisory ID" value={advisory} onChange={e => setAdvisory(e.target.value)}/>
         <Button size="small" disabled={busy || !advisory.trim()} onClick={() => reconcile(advisory.trim())}>Verified submitted</Button>
-        <Button size="small" variant="secondary" disabled={busy} onClick={() => {if (confirm('Did you verify on GitHub that no report exists?')) reconcile('');}}>Verified not submitted</Button></div></section>;
+        <Button size="small" variant="secondary" disabled={busy} onClick={async () => {
+          if (await confirm({title: 'Mark as not submitted?', description: 'Only do this after checking GitHub. The finding becomes eligible to send again.',
+            confirmLabel: 'Verified not submitted', danger: true})) reconcile('');
+        }}>Verified not submitted</Button></div>{confirmDialog}</section>;
   }
   const canSubmit = ['open', 'blocked'].includes(item.review) && item.verified;
   const canDismiss = ['open', 'irrelevant'].includes(item.review);
@@ -375,12 +379,14 @@ function RunDetails({ row, queued, busy, change, close }) {
   const currentIndex = stages.findIndex(stage => stage.key === current);
   const activeStep = run && stages.length > 0 && !(run.state === 'done' && !run.running)
     ? Math.max(1, currentIndex + 1) : stages.length + 1;
+  const [confirm, confirmDialog] = useConfirmDialog();
   async function resume() {
     const start = resumePoint(run);
-    if (window.confirm(`Resume ${row.repo} from ${start}? The scanner continues with the phases saved for this target.`)
+    if (await confirm({title: `Resume ${row.repo}?`, description: `The scanner continues from ${start} with the phases saved for this target.`,
+      confirmLabel: 'Resume run'})
         && await change('/api/resume', {repo: row.repo}, `${row.repo} queued to resume from ${start}.`)) close();
   }
-  return <Dialog open onOpenChange={open => {if (!open) close();}}>
+  return <>{confirmDialog}<Dialog open onOpenChange={open => {if (!open) close();}}>
     <Dialog.Popup width="large">
       <Dialog.Header>
         <Dialog.Title>Run activity for {row.repo}</Dialog.Title>
@@ -414,7 +420,7 @@ function RunDetails({ row, queued, busy, change, close }) {
           {run.phase ? `Resume from phase ${run.phase}` : 'Resume interrupted run'}</Button>
       </Dialog.Footer>}
     </Dialog.Popup>
-  </Dialog>;
+  </Dialog></>;
 }
 
 function deletionSummary(repo, result) {
@@ -441,6 +447,7 @@ function Records({ data, busy, change, request, message }) {
   const [deleting, setDeleting] = useState(null);
   const [deleteAttempt, setDeleteAttempt] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const [confirm, confirmDialog] = useConfirmDialog();
   const edited = editing && data.projects.find(r => r.repo === editing && r.visibility !== 'Unlisted');
   const inspected = inspecting && data.projects.find(r => r.repo === inspecting);
   const removedRow = deleting && data.projects.find(r => r.repo === deleting);
@@ -452,17 +459,15 @@ function Records({ data, busy, change, request, message }) {
   function updatePool(repo, action) {
     return change('/api/targets', {repo, action}, action === 'add' ? 'Target is in the project pool.' : 'Target removed. Saved findings were kept.');
   }
-  function resumeInterrupted(row) {
+  async function resumeInterrupted(row) {
     const start = resumePoint(row.run);
-    if (window.confirm(`Resume ${row.repo} from ${start}? The scanner continues with the phases saved for this target.`)) {
+    if (await confirm({title: `Resume ${row.repo}?`, description: `The scanner continues from ${start} with the phases saved for this target.`,
+      confirmLabel: 'Resume run'})) {
       change('/api/resume', {repo: row.repo}, `${row.repo} queued to resume from ${start}.`);
     }
   }
   function visibility(row) {
-    const show = row.visibility === 'Private';
-    if (!show || window.confirm(`List ${row.repo} on the public status page?`)) {
-      change('/api/visibility', {repo: row.repo, public: show}, 'Project visibility saved.');
-    }
+    change('/api/visibility', {repo: row.repo, public: row.visibility === 'Private'}, 'Project visibility saved.');
   }
   function startDelete(repo) {
     setDeleteError(''); setDeleteAttempt(false); setDeleting(repo);
@@ -496,7 +501,10 @@ function Records({ data, busy, change, request, message }) {
       return <div className="table-actions target-actions">
         {removed ? <Button size="small" variant="secondary" disabled={busy} onClick={() => updatePool(r.repo, 'add')}>Restore target</Button>
           : <Button size="small" variant="secondary" disabled={busy || r.running || data.queued?.includes(r.repo) || serviceDown}
-            onClick={() => {if (confirm(`Start ${r.repo} now with its saved phases? It runs alongside any active scan and uses its saved model.`)) change('/api/run', {repo: r.repo}, `${r.repo} starting now. It runs alongside any active scan.`);}}>Run now</Button>}
+            onClick={async () => {
+              if (await confirm({title: `Start ${r.repo} now?`, description: 'It runs alongside any active scan and uses its saved phases and model.',
+                confirmLabel: 'Run now'})) change('/api/run', {repo: r.repo}, `${r.repo} starting now. It runs alongside any active scan.`);
+            }}>Run now</Button>}
         <ActionMenu size="small">
           <ActionMenu.Trigger>
             <Button size="small" variant="tertiary" disabled={busy} data-disable-keyboard-nav="true"
@@ -507,7 +515,10 @@ function Records({ data, busy, change, request, message }) {
             {removed ? <ActionMenu.Item variant="danger" onSelect={() => startDelete(r.repo)}>Delete permanently</ActionMenu.Item> : <>
               {r.run?.state === 'interrupted' && <ActionMenu.Item onSelect={() => resumeInterrupted(r)}>Resume interrupted run</ActionMenu.Item>}
               <ActionMenu.Item onSelect={() => setEditing(r.repo)}>Overrides</ActionMenu.Item>
-              <ActionMenu.Item variant="danger" onSelect={() => {if (confirm(`Remove ${r.repo} from the pool? Saved findings and settings will be kept.`)) updatePool(r.repo, 'remove');}}>Remove</ActionMenu.Item>
+              <ActionMenu.Item variant="danger" onSelect={async () => {
+                if (await confirm({title: `Remove ${r.repo}?`, description: 'Saved findings and settings are kept. You can restore the target later.',
+                  confirmLabel: 'Remove target', danger: true})) updatePool(r.repo, 'remove');
+              }}>Remove</ActionMenu.Item>
             </>}
           </ActionMenu.Content>
         </ActionMenu>
@@ -573,6 +584,7 @@ function Records({ data, busy, change, request, message }) {
         </Dialog.Footer>
       </Dialog.Popup>
     </Dialog>}
+    {confirmDialog}
   </Panel>;
 }
 
@@ -662,6 +674,7 @@ function Limits({ github, zai, opencodeGo }) {
 
 function GithubSettings({ saved, preview, change, busy }) {
   const [value, setValue] = useState('');
+  const [confirm, confirmDialog] = useConfirmDialog();
   async function save(event) {
     event.preventDefault();
     if (await change('/api/github-token', {token: value.trim()}, 'GitHub token saved.')) setValue('');
@@ -669,8 +682,12 @@ function GithubSettings({ saved, preview, change, busy }) {
   return <Panel title="GitHub access" description={saved ? `Saved token: ${preview}. Used by the patch worker.` : 'Save a token for the patch worker to access private advisories.'}>
     <form className="form-row" onSubmit={save}><TextField type="password" autoComplete="new-password" label={saved ? 'Replacement GitHub token' : 'GitHub token'} value={value} onChange={e => setValue(e.target.value)} />
       <Button disabled={busy || !value.trim()} type="submit">Save token</Button>
-      {saved && <Button type="button" variant="tertiary" disabled={busy} onClick={() => {if (confirm('Remove the saved GitHub token?')) change('/api/github-token', {token: null}, 'GitHub token removed.');}}>Remove token</Button>}
+      {saved && <Button type="button" variant="tertiary" disabled={busy} onClick={async () => {
+        if (await confirm({title: 'Remove the saved GitHub token?', description: 'The patch worker falls back to GITHUB_TOKEN from its environment, if one is set.',
+          confirmLabel: 'Remove token', danger: true})) change('/api/github-token', {token: null}, 'GitHub token removed.');
+      }}>Remove token</Button>}
     </form>
+    {confirmDialog}
   </Panel>;
 }
 

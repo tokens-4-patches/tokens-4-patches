@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BodyShort, Button, Heading, Popover, Select, TextField } from '@navikt/ds-react';
-import { Timestamp } from './shared';
+import { Timestamp, useConfirmDialog } from './shared';
 import { AutosaveStatus, useAutosave } from './autosave.jsx';
 import './winnow-combobox.css';
 import './winnow-combobox.js';
@@ -232,6 +232,7 @@ function validKey(value) {
 
 function KeyForm({ entrypoint, saved, change }) {
   const [draft, setDraft] = useState('');
+  const [confirm, confirmDialog] = useConfirmDialog();
   const key = draft.trim();
   const status = useAutosave(key, '', value => change('/api/provider-keys', {provider: entrypoint.id, key: value}, null), {
     delay: 1200,
@@ -251,8 +252,13 @@ function KeyForm({ entrypoint, saved, change }) {
     {draft && !validKey(draft) && <BodyShort size="small" role="alert">A key is 8 to 512 characters without spaces.</BodyShort>}
     <div className="provider-key-actions">
       <AutosaveStatus status={status}/>
-      {saved && <Button type="button" variant="tertiary" onClick={() => {if (confirm(`Remove the saved ${entrypoint.label} key?`)) remove();}}>Remove saved key</Button>}
+      {saved && <Button type="button" variant="tertiary" onClick={async () => {
+        if (await confirm({title: `Remove the saved ${entrypoint.label} key?`,
+          description: 'The scanner and patch worker fall back to the environment or .env value, if one is set.',
+          confirmLabel: 'Remove key', danger: true})) remove();
+      }}>Remove saved key</Button>}
     </div>
+    {confirmDialog}
   </div>;
 }
 

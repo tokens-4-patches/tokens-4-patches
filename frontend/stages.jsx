@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { BodyShort, Button, Checkbox, Heading, Select } from '@navikt/ds-react';
 import { ModelPicker, modelChain } from './models';
 import { AutosaveStatus, useAutosave } from './autosave.jsx';
+import { useConfirmDialog } from './shared';
 
 export const stageNames = ['Recon & sandbox', 'Hypothesis', 'Counter-analysis', 'Validation', 'Exploit', 'Reporting', 'Submit to GitHub'];
 const intervals = [[60, 'Every hour'], [360, 'Every 6 hours'], [720, 'Every 12 hours'], [1440, 'Daily'], [10080, 'Weekly']];
@@ -21,8 +22,11 @@ function PhaseModel({ phase, saved, inherited, save }) {
 function Scanner({ profile, busy, save }) {
   const run = profile.run;
   const offline = ['offline', 'unavailable'].includes(profile.service);
+  const [confirm, confirmDialog] = useConfirmDialog();
   async function toggle() {
-    if (run.enabled || window.confirm('Start automatic cycles with the saved phases? Each cycle uses the models saved here.')) await save('enabled', !run.enabled);
+    if (run.enabled || await confirm({title: 'Enable automatic scanning?',
+      description: 'A cycle starts when the interval has elapsed, using the saved phases and models.',
+      confirmLabel: 'Enable scanner'})) await save('enabled', !run.enabled);
   }
   const options = intervals.some(([value]) => value === run.interval_minutes) ? intervals : [...intervals, [run.interval_minutes, `Every ${run.interval_minutes} minutes`]];
   return <section className="stage-card stack scanner-card">
@@ -38,11 +42,13 @@ function Scanner({ profile, busy, save }) {
       : run.enabled ? 'Scanner enabled. A cycle starts when the interval has elapsed, so enabling it can start one now.'
       : 'Scanner paused. Enable it to run automatic cycles.'}</BodyShort>
     {!profile.docker && <BodyShort size="small" role="alert">Docker is not reachable from the service session. On the host, run: sudo bash bootstrap/docker_access.sh</BodyShort>}
+    {confirmDialog}
   </section>;
 }
 
 export function StageCards({ profile, repo = null, busy, change }) {
   const [error, setError] = useState(false);
+  const [confirm, confirmDialog] = useConfirmDialog();
   if (!profile) return <BodyShort role="status">Saved stage settings could not be read. Check the schedule and override files before editing.</BodyShort>;
   const override = repo ? profile.targets[repo] : null;
   const selected = override?.phases ?? profile.phases;
@@ -72,7 +78,11 @@ export function StageCards({ profile, repo = null, busy, change }) {
                 <option value="report">Private report</option><option value="advisory">Draft security advisory</option></Select>
               <Checkbox checked={settings.advisory_dry_run} disabled={busy}
                 description="Save what would be sent without creating a report or advisory on GitHub."
-                onChange={e => {if (e.target.checked || confirm('Allow real GitHub submissions if an automatic cycle runs?')) save('advisory_dry_run', e.target.checked);}}>Preview only (dry run)</Checkbox>
+                onChange={async e => {
+                  if (e.target.checked || await confirm({title: 'Allow real GitHub submissions?',
+                    description: 'An automatic cycle may create a private report or draft advisory without another preview.',
+                    confirmLabel: 'Allow submissions', danger: true})) save('advisory_dry_run', e.target.checked);
+                }}>Preview only (dry run)</Checkbox>
               <Select label="Maximum advisories per cycle" value={settings.max_advisories_per_cycle} disabled={busy} onChange={e => save('max_advisories_per_cycle', Number(e.target.value))}>
                 {Array.from({length:10}, (_, i) => <option key={i+1}>{i+1}</option>)}</Select></>)
             : <><PhaseModel key={`${repo}:${id}:${savedModel.join(',')}`} phase={id} saved={savedModel} inherited={inherited} save={save}/>
@@ -81,5 +91,6 @@ export function StageCards({ profile, repo = null, busy, change }) {
     })}</div>
     {repo && <div><Button type="button" variant="secondary" disabled={busy} onClick={() => save('inherit_reporting', true)}>Match global phase selection and inclusion</Button></div>}
     {error && <BodyShort role="alert">Change not saved. Check the saved settings and keep at least one phase selected.</BodyShort>}
+    {confirmDialog}
   </div>;
 }
