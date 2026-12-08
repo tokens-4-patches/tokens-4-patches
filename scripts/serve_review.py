@@ -9,6 +9,7 @@ import os
 import secrets
 import sqlite3
 import tempfile
+import threading
 from contextlib import closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,7 @@ from string import Template
 from time import monotonic
 import github_credential
 import github_rate
+import github_sync
 import model_catalog
 import model_config
 import providers
@@ -140,6 +142,23 @@ def patch_jobs(directory, limit=50):
             continue
     jobs.sort(key=lambda item: item["updated_at"], reverse=True)
     return jobs[:limit]
+
+
+def start_github_sync(db, stop):
+    """Keep the advisory cache current while the private review service runs.
+
+    The table is the only thing the findings page reads, so a published or
+    closed advisory must be picked up even after its patch job has stopped.
+    """
+    def poll():
+        while not stop.is_set():
+            try:
+                github_sync.sync_once(db, github_credential.worker_token())
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                LOG.warning('GitHub advisory sync unavailable: %s', exc)
+            if stop.wait(github_sync.WORKER_INTERVAL):
+                break
+    threading.Thread(target=poll, name='github-sync', daemon=True).start()
 
 
 def render_summary(counts):
@@ -407,10 +426,15 @@ def main():
     with make_server(db, args.port, os.environ.get('T4P_REVIEW_HOST'), root, admin_token() if root else None, args.jobs) as server:
         print(f'Findings review: http://127.0.0.1:{server.server_port}/', flush=True)
         notify_listening(server)
+        stop = threading.Event()
+        if root is not None and db is not None:
+            start_github_sync(db, stop)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            stop.set()
 
 
 if __name__ == '__main__':
