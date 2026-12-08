@@ -515,18 +515,21 @@ function Records({ data, busy, change, request, message }) {
       bodyCell: r => r.created_at ? <Timestamp value={r.created_at}/> : 'Unknown'},
   ] : [
     {id: 'repo', header: 'Project', isRowHeader: true, width: {defaultValue: 280, grow: 1}, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
-    {id: 'visibility', header: 'Public listing', width: {defaultValue: 190}, bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'
+    {id: 'visibility', header: 'Public listing', width: {defaultValue: 136, resizeMin: 120, resizeMax: 180},
+      bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'
       : <Switch className="visibility-switch" size="small" checked={r.visibility === 'Public'} disabled={busy} onChange={() => visibility(r)}>{r.visibility}</Switch>},
-    {id: 'autosubmit', header: 'Autosubmit advisory', width: {defaultValue: 200, autoResizeOnce: true, resizeMin: 170, resizeMax: 250},
+    {id: 'autosubmit', header: 'Autosubmit advisory', width: {defaultValue: 192, resizeMin: 170, resizeMax: 250},
       bodyCell: r => r.visibility === 'Unlisted' ? <span className="muted">Removed</span>
         : r.autosubmit === null ? <span className="muted">Unavailable</span>
         : <Switch className="visibility-switch" size="small" checked={r.autosubmit} disabled={busy}
             aria-label={`Autosubmit advisory for ${r.repo}`} onChange={() => autosubmit(r)}>{r.autosubmit ? 'On' : 'Off'}</Switch>},
-    {id: 'count', header: 'Findings', align: 'right', width: {defaultValue: 120},
+    {id: 'count', header: 'Findings', align: 'right', width: {defaultValue: 104, resizeMin: 88, resizeMax: 140},
       bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.count}</Link>},
-    {id: 'running', header: 'Activity', width: {defaultValue: 210}, bodyCell: r => <Activity row={r} queued={data.queued?.includes(r.repo)} onOpen={() => setInspecting(r.repo)}/>},
-    {id: 'spend', header: 'Est. spend', align: 'right', width: {defaultValue: 150}, bodyCell: r => Number.isFinite(r.spend) ? formatUsd(r.spend) : '—'},
-    {id: 'actions', header: 'Actions', align: 'right', width: {defaultValue: 260}, bodyCell: r => {
+    {id: 'running', header: 'Activity', width: {defaultValue: 220, resizeMin: 180, resizeMax: 280},
+      bodyCell: r => <Activity row={r} queued={data.queued?.includes(r.repo)} onOpen={() => setInspecting(r.repo)}/>},
+    {id: 'spend', header: 'Est. spend', align: 'right', width: {defaultValue: 120, resizeMin: 104, resizeMax: 160},
+      bodyCell: r => Number.isFinite(r.spend) ? formatUsd(r.spend) : '—'},
+    {id: 'actions', header: 'Actions', align: 'right', width: {defaultValue: 220, resizeMin: 180, resizeMax: 280}, bodyCell: r => {
       const removed = r.visibility === 'Unlisted';
       return <div className="table-actions target-actions">
         {removed ? <Button size="small" variant="secondary" disabled={busy} onClick={() => updatePool(r.repo, 'add')}>Restore target</Button>
