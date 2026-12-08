@@ -70,7 +70,12 @@ body { margin: 0; }
 .markdown hr { margin-block: var(--ax-space-16); border: 0; border-top: 1px solid var(--ax-border-subtle); }
 .markdown a { color: var(--ax-text-accent); text-underline-offset: .15em; }
 .markdown a:hover { color: var(--ax-text-accent-decoration); }
-.stage-card { min-width: 0; }
+.stage-card {
+  min-width: 0;
+  padding: var(--ax-space-12) var(--ax-space-16);
+  border: 1px solid var(--ax-border-subtle);
+  border-radius: var(--ax-radius-8);
+}
 .site-nav a[aria-current="page"] { border-color: var(--ax-border-accent-strong); color: var(--ax-text-neutral); font-weight: 600; }
 .main-content { width: 100%; max-width: var(--content-width); margin-inline: auto; padding: var(--ax-space-48) var(--page-gutter) var(--ax-space-64); }
 .site-footer { width: 100%; max-width: var(--content-width); margin-inline: auto; padding: 0 var(--page-gutter) var(--ax-space-32); color: var(--ax-text-neutral-subtle); font-size: .875rem; }
@@ -146,6 +151,10 @@ body { margin: 0; }
 /* The native button in the sortable header otherwise keeps the UA buttontext
    colour in dark mode; inherit the theme-aware cell colour instead. */
 .aksel-data-table__th-sort-button { color: inherit; }
+/* The preferences drawer's drag handle only inherits a colour; set it so the
+   grip stays visible on the light surface as well as the dark one. */
+.aksel-data-drag-and-drop__drag-handler__button { color: var(--ax-text-neutral); }
+.aksel-data-drag-and-drop__drag-handler__button:hover { color: var(--ax-text-neutral); }
 .data-grid .aksel-data-table__column-header[data-cell-type="action"],
 .data-grid .aksel-data-table__cell[data-cell-type="action"] { width: 3.5rem !important; }
 .grid-date { white-space: nowrap; }
@@ -256,9 +265,22 @@ body { margin: 0; }
   padding: var(--ax-space-16);
   font-size: .875rem;
 }
-.phase-list { display: grid; gap: var(--ax-space-24); }
+.phase-list { display: grid; gap: var(--ax-space-12); }
 .phase-card { min-width: 0; }
-.phase-card-settings { margin: var(--ax-space-8) 0 0 var(--ax-space-32); max-width: 55rem; min-width: 0; overflow-wrap: anywhere; }
+.stage-row { display: flex; align-items: center; gap: var(--ax-space-12); flex-wrap: wrap; min-width: 0; }
+.stage-model-summary { display: flex; align-items: center; justify-content: flex-end; gap: var(--ax-space-8); flex: 1 1 20rem; flex-wrap: wrap; min-width: 0; }
+.stage-model-default {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ax-text-neutral-subtle);
+  font: .8125rem ui-monospace, monospace;
+}
+.stage-model-editor,
+.stage-settings { margin-top: var(--ax-space-12); padding-top: var(--ax-space-12); border-top: 1px solid var(--ax-border-subtle); max-width: 55rem; min-width: 0; overflow-wrap: anywhere; }
+.stage-settings .aksel-form-field { max-width: 22rem; }
+.stage-model-editor[hidden] { display: none; }
 /* Model pickers: a Winnow multi-select, grouped by entrypoint. Align the
    control surface with Aksel's own inputs, then let selected chips use the
    accent surface so they stand out from it instead of blending in. */
@@ -267,7 +289,7 @@ body { margin: 0; }
 .model-picker {
   --wn-color-text: var(--ax-text-neutral);
   --wn-color-text-muted: var(--ax-text-neutral-subtle);
-  --wn-color-surface: var(--ax-bg-input);
+  --wn-color-surface: var(--ax-bg-default);
   --wn-color-surface-sunken: var(--ax-bg-raised);
   --wn-color-hover: var(--ax-bg-neutral-moderate);
   --wn-color-border: var(--ax-border-default);
@@ -308,7 +330,8 @@ body { margin: 0; }
 .autosave-status.is-pending { color: var(--ax-text-warning); }
 .model-autosave { display: grid; gap: var(--ax-space-8); min-width: 0; }
 .scanner-card > .aksel-button { justify-self: start; }
-.scanner-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--ax-space-12) var(--ax-space-24); max-width: 44rem; }
+.scanner-controls { display: flex; flex-wrap: wrap; align-items: start; gap: var(--ax-space-12) var(--ax-space-24); }
+.scanner-controls > * { flex: 1 1 14rem; max-width: 20rem; }
 .settings-toggle > summary { cursor: pointer; font-size: 1.25rem; font-weight: 600; padding-block: var(--ax-space-8); }
 .settings-toggle[open] > summary { margin-bottom: var(--ax-space-24); }
 .site-shell .navds-alert { margin-block: var(--ax-space-12); }

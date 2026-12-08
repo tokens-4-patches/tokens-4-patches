@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BodyShort, Button, Checkbox, Heading, Select } from '@navikt/ds-react';
 import { ModelPicker, modelChain } from './models';
 import { AutosaveStatus, useAutosave } from './autosave.jsx';
@@ -8,15 +8,36 @@ export const stageNames = ['Recon & sandbox', 'Hypothesis', 'Counter-analysis', 
 const intervals = [[60, 'Every hour'], [360, 'Every 6 hours'], [720, 'Every 12 hours'], [1440, 'Daily'], [10080, 'Weekly']];
 const chainText = value => modelChain(value).join(' → ');
 
-function PhaseModel({ phase, saved, inherited, save }) {
+function PhaseModel({ phase, name, saved, inherited, save, control }) {
   const initial = modelChain(saved);
   const [value, setValue] = useState(initial);
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    const next = modelChain(saved);
+    setValue(current => JSON.stringify(current) === JSON.stringify(next) ? current : next);
+  }, [JSON.stringify(saved)]);
   const status = useAutosave(value, initial, models => save('phase_model', {phase, models}, null));
-  return <div className="model-autosave">
-    <ModelPicker label={`${stageNames[Number(phase) - 1]} models`} value={value}
-      description={`Tried in order. Leave blank to inherit ${chainText(inherited)}.`} onChange={setValue}/>
-    <AutosaveStatus status={status}/>
-  </div>;
+  const overridden = value.length > 0;
+  return <section className="stage-card">
+    <div className="stage-row">
+      {control}
+      <div className="stage-model-summary">
+        <Button type="button" size="small" variant="tertiary" aria-expanded={expanded}
+          onClick={() => setExpanded(current => !current)}>
+          {expanded ? 'Hide models' : overridden ? 'Change model' : 'Choose model'}
+        </Button>
+        <span className="stage-model-default" title={overridden ? chainText(value) : `default: ${chainText(inherited)}`}>
+          {overridden ? `override: ${chainText(value)}` : `default: ${chainText(inherited)}`}
+        </span>
+        {overridden && <Button type="button" size="small" variant="tertiary" onClick={() => setValue([])}>Use default</Button>}
+        <AutosaveStatus status={status}/>
+      </div>
+    </div>
+    <div className="stage-model-editor" hidden={!expanded}>
+      <ModelPicker label={`${name} models`} value={value} onChange={setValue}
+        description={`Tried in order. Leave blank to inherit ${chainText(inherited)}.`}/>
+    </div>
+  </section>;
 }
 
 function Scanner({ profile, busy, save }) {
@@ -67,13 +88,15 @@ export function StageCards({ profile, repo = null, busy, change }) {
       const id = String(index + 1), advisory = id === '7';
       const inherited = modelChain((repo && profile.models[id]) || profile.base_models || profile.base);
       const savedModel = modelChain(repo ? override?.models?.[id] : profile.models[id]);
-      const modelSource = savedModel.length ? repo ? 'Target override' : 'Global phase model' : repo && profile.models[id]?.length ? 'Global phase model' : 'Default model';
+      const control = <Checkbox disabled={busy} checked={advisory ? (repo ? targetAllows : settings.submit_advisories) : selected.includes(id)}
+        onChange={e => save(advisory ? 'submit_advisories' : 'phase_enabled', advisory ? e.target.checked : {phase: id, enabled: e.target.checked})}>
+        {advisory && repo ? 'Allow GitHub submission for this target' : name}</Checkbox>;
+      if (!advisory) return <PhaseModel key={`${repo}:${id}`} phase={id} name={name}
+        saved={savedModel} inherited={inherited} save={save} control={control}/>;
       return <section key={id} className="stage-card">
-        <Checkbox disabled={busy} checked={advisory ? (repo ? targetAllows : settings.submit_advisories) : selected.includes(id)}
-          onChange={e => save(advisory ? 'submit_advisories' : 'phase_enabled', advisory ? e.target.checked : {phase: id, enabled: e.target.checked})}>
-          {advisory && repo ? 'Allow GitHub submission for this target' : name}</Checkbox>
-        <div className="phase-card-settings stack">
-          {advisory ? (repo ? <BodyShort size="small">{settings.submit_advisories ? (targetAllows ? 'Included in global submissions.' : 'Excluded for this target.') : 'Global submission is off.'} Mode and cycle limit come from global settings.</BodyShort>
+        <div className="stage-row">{control}</div>
+        <div className="stage-settings stack">
+          {repo ? <BodyShort size="small">{settings.submit_advisories ? (targetAllows ? 'Included in global submissions.' : 'Excluded for this target.') : 'Global submission is off.'} Mode and cycle limit come from global settings.</BodyShort>
             : <><Select label="GitHub submission type" value={settings.advisory_mode} disabled={busy} onChange={e => save('advisory_mode', e.target.value)}>
                 <option value="report">Private report</option><option value="advisory">Draft security advisory</option></Select>
               <Checkbox checked={settings.advisory_dry_run} disabled={busy}
@@ -84,9 +107,7 @@ export function StageCards({ profile, repo = null, busy, change }) {
                     confirmLabel: 'Allow submissions', danger: true})) save('advisory_dry_run', e.target.checked);
                 }}>Preview only (dry run)</Checkbox>
               <Select label="Maximum advisories per cycle" value={settings.max_advisories_per_cycle} disabled={busy} onChange={e => save('max_advisories_per_cycle', Number(e.target.value))}>
-                {Array.from({length:10}, (_, i) => <option key={i+1}>{i+1}</option>)}</Select></>)
-            : <><PhaseModel key={`${repo}:${id}:${savedModel.join(',')}`} phase={id} saved={savedModel} inherited={inherited} save={save}/>
-              <BodyShort size="small">{modelSource}: {chainText(savedModel.length ? savedModel : inherited)}</BodyShort></>}
+                {Array.from({length:10}, (_, i) => <option key={i+1}>{i+1}</option>)}</Select></>}
         </div></section>;
     })}</div>
     {repo && <div><Button type="button" variant="secondary" disabled={busy} onClick={() => save('inherit_reporting', true)}>Match global phase selection and inclusion</Button></div>}

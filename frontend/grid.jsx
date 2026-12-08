@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Search } from "@navikt/ds-react";
 import { DataGrid } from "@navikt/ds-react/PREVIEW/DataGrid";
 
@@ -15,6 +15,37 @@ export const gridDefaults = columns => ({
   truncateContent: false,
   columnDisplay: columns.map(column => ({ id: column.id, visible: column.isRowHeader || column.id === "actions" ? "always" : true })),
 });
+
+const SETTINGS_PREFIX = "t4p-grid-settings";
+
+function mergeGridSettings(saved, fallback) {
+  if (!saved || !fallback) return saved || null;
+  const savedDisplay = Array.isArray(saved.columnDisplay) ? saved.columnDisplay : null;
+  if (!savedDisplay || !Array.isArray(fallback.columnDisplay)) return {...fallback, ...saved};
+  const fallbackById = new Map(fallback.columnDisplay.map(item => [item.id, item]));
+  const seen = new Set();
+  const columnDisplay = [];
+  for (const item of savedDisplay) {
+    const column = fallbackById.get(item.id);
+    if (!column || seen.has(item.id)) continue;
+    seen.add(item.id);
+    columnDisplay.push({...column, visible: item.visible});
+  }
+  // A column added in a later version still appears after the saved ones.
+  for (const item of fallback.columnDisplay) if (!seen.has(item.id)) columnDisplay.push(item);
+  return {...fallback, ...saved, columnDisplay};
+}
+
+function readGridSettings(label, fallback) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(`${SETTINGS_PREFIX}:${label}`) || "null");
+    return saved && typeof saved === "object" && !Array.isArray(saved) ? mergeGridSettings(saved, fallback) : null;
+  } catch { return null; }
+}
+
+function writeGridSettings(label, settings) {
+  try { localStorage.setItem(`${SETTINGS_PREFIX}:${label}`, JSON.stringify(settings)); } catch {}
+}
 
 function columnWidth(column) {
   const width = column.width?.defaultValue;
@@ -88,10 +119,16 @@ export function compareGridRows(a, b, sortOrder, values, key) {
 
 export function FilterableGrid({ label, query, onQueryChange, filters, tableProps = {}, columns, className = "", ...gridProps }) {
   const filterLabel = `Filter ${label.toLowerCase()}`;
+  const [settings, setSettings] = useState(() => readGridSettings(label, gridProps.defaultSettings));
+  function updateSettings(next) {
+    setSettings(next);
+    writeGridSettings(label, next);
+  }
   const sizedColumns = tableProps.layout === "auto"
     ? columns
     : fitGridColumns(columns, tableProps.detailsPanel ? EXPANSION_CELL_WIDTH : 0);
-  return <DataGrid {...gridProps} columns={sizedColumns} className={`data-grid ${className}`.trim()}>
+  return <DataGrid {...gridProps} settings={settings || undefined} onSettingsChange={updateSettings}
+    columns={sizedColumns} className={`data-grid ${className}`.trim()}>
     <div className="toolbar">
       <Search className="search" size="small" variant="simple" label={filterLabel} hideLabel
         placeholder={filterLabel} clearButtonLabel="Clear filter" value={query} onChange={onQueryChange} />
