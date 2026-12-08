@@ -294,11 +294,14 @@ const patchStatusNames = {
 };
 const activePatch = new Set(['preparing', 'publishing', 'revising']);
 
-function PatchJobs({ jobs = [] }) {
+function PatchJobs({ jobs = [], query = "" }) {
   if (!jobs.length) return null;
-  return <Panel title="Patch jobs" description="Private advisories the worker is preparing or watching.">
-    <ul className="patch-job-list">
-      {jobs.map(job => <li key={`${job.repo}#${job.ghsa}`}>
+  const search = query.trim().toLowerCase();
+  const visible = jobs.filter(job => !search || [job.repo, job.ghsa, job.step, job.status,
+    patchStatusNames[job.status]].some(value => String(value || "").toLowerCase().includes(search)));
+  return <Panel title="Patch jobs" description="Private advisories the worker is preparing or watching, filtered by the same search as findings.">
+    {visible.length ? <ul className="patch-job-list">
+      {visible.map(job => <li key={`${job.repo}#${job.ghsa}`}>
         <div className="patch-job-main">
           <ExternalLink href={`https://github.com/${job.repo}/security/advisories/${job.ghsa}`}>{job.ghsa}</ExternalLink>
           <span className="muted">{job.repo}{Number.isInteger(job.revision) ? ` · revision ${job.revision}` : ''}</span>
@@ -313,7 +316,7 @@ function PatchJobs({ jobs = [] }) {
           <Timestamp value={job.updated_at}/>
         </div>
       </li>)}
-    </ul>
+    </ul> : <BodyShort className="muted">No patch jobs match the current search.</BodyShort>}
   </Panel>;
 }
 
@@ -493,7 +496,8 @@ function Records({ data, busy, change, request, message }) {
     {id: 'repo', header: 'Project', isRowHeader: true, width: {defaultValue: 280, grow: 1}, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
     {id: 'visibility', header: 'Public listing', width: {defaultValue: 190}, bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'
       : <Switch className="visibility-switch" size="small" checked={r.visibility === 'Public'} disabled={busy} onChange={() => visibility(r)}>{r.visibility}</Switch>},
-    {id: 'count', header: 'Findings', align: 'right', width: {defaultValue: 120}},
+    {id: 'count', header: 'Findings', align: 'right', width: {defaultValue: 120},
+      bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.count}</Link>},
     {id: 'running', header: 'Activity', width: {defaultValue: 210}, bodyCell: r => <Activity row={r} queued={data.queued?.includes(r.repo)} onOpen={() => setInspecting(r.repo)}/>},
     {id: 'spend', header: 'Est. spend', align: 'right', width: {defaultValue: 150}, bodyCell: r => Number.isFinite(r.spend) ? formatUsd(r.spend) : '—'},
     {id: 'actions', header: 'Actions', align: 'right', width: {defaultValue: 260}, bodyCell: r => {
@@ -541,7 +545,9 @@ function Records({ data, busy, change, request, message }) {
   }, [view.filter, setView]);
   const label = findingsPage ? 'Findings' : 'Projects';
   const detailsPanel = {expandedRowIds: expanded, onExpandedRowIdsChange: setExpanded, getContent: item => <FindingDetail key={idFor(item)} item={item} busy={busy} change={change} request={request}/>};
-  return <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'}
+  return <>
+    {findingsPage && <PatchJobs jobs={data.patch_jobs} query={query}/>}
+    <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'}
     description={findingsPage ? 'Scan result is the CodeCome outcome after counter-analysis and validation. GitHub is the final step: submit a report, then watch the advisory and pull request. Filters and search stay in the URL so a reload or shared link keeps the same list.' : undefined}
     action={!findingsPage && <SpendTotal amount={data.total_spend_usd}/>}>
     <FilterableGrid label={label} className={findingsPage ? undefined : 'project-grid'} query={query}
@@ -585,7 +591,8 @@ function Records({ data, busy, change, request, message }) {
       </Dialog.Popup>
     </Dialog>}
     {confirmDialog}
-  </Panel>;
+    </Panel>
+  </>;
 }
 
 const rateNames = {core: 'REST core', search: 'Search', code_search: 'Code search', graphql: 'GraphQL'};
@@ -739,7 +746,7 @@ function Desk() {
     <PageIntro title={title} description={findingsPage ? 'Review saved findings, submissions and patch progress.' : 'Manage targets, visibility and access to private advisories.'}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <PatchJobs jobs={data.patch_jobs}/>}{!findingsPage && <Accordion className="settings-accordion">
+      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <Accordion className="settings-accordion">
         <Accordion.Item>
           <Accordion.Header>Settings</Accordion.Header>
           <Accordion.Content>
