@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BodyShort, Button, Checkbox, Heading, HGrid, Select } from '@navikt/ds-react';
-import { ArrowCirclepathReverseIcon } from '@navikt/aksel-icons';
+import { TrashIcon } from '@navikt/aksel-icons';
 import { ModelPicker, modelChain } from './models';
 import { AutosaveStatus, useAutosave } from './autosave.jsx';
 import { useConfirmDialog } from './shared';
@@ -13,33 +13,54 @@ function PhaseModel({ phase, name, saved, inherited, save, control }) {
   const initial = modelChain(saved);
   const [value, setValue] = useState(initial);
   const [expanded, setExpanded] = useState(false);
+  const editor = useRef(null);
+  const choose = useRef(null);
+  const returnFocus = useRef(false);
   useEffect(() => {
     const next = modelChain(saved);
     setValue(current => JSON.stringify(current) === JSON.stringify(next) ? current : next);
   }, [JSON.stringify(saved)]);
+  useEffect(() => {
+    if (expanded) {
+      editor.current?.querySelector('winnow-combobox')?.input?.focus();
+    } else if (returnFocus.current) {
+      returnFocus.current = false;
+      choose.current?.focus();
+    }
+  }, [expanded]);
   const status = useAutosave(value, initial, models => save('phase_model', {phase, models}, null));
   const overridden = value.length > 0;
+  function changeModels(next) {
+    setValue(next);
+    if (!next.length) {
+      returnFocus.current = true;
+      setExpanded(false);
+    }
+  }
+  function leaveEditor(event) {
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    setExpanded(false);
+  }
   return <section className="stage-card">
     <div className="stage-row">
       {control}
-      <div className="stage-model-summary">
-        <Button type="button" size="small" variant="tertiary" aria-expanded={expanded}
-          onClick={() => setExpanded(current => !current)}>
-          {expanded ? 'Hide models' : overridden ? 'Change model' : 'Choose model'}
-        </Button>
+      {!expanded && <div className="stage-model-summary">
+        <Button ref={choose} type="button" size="small" variant="tertiary"
+          onClick={() => setExpanded(true)}>{overridden ? 'Change model' : 'Choose model'}</Button>
         <span className="stage-model-default" title={overridden ? chainText(value) : `default: ${chainText(inherited)}`}>
           {overridden ? `override: ${chainText(value)}` : `default: ${chainText(inherited)}`}
         </span>
-        <Button type="button" size="small" variant="tertiary" className={`stage-model-reset${overridden ? ' is-active' : ''}`}
-          icon={<ArrowCirclepathReverseIcon aria-hidden/>} tabIndex={overridden ? undefined : -1}
-          aria-hidden={overridden ? undefined : true} onClick={() => setValue([])}>Use default</Button>
-        <span className="stage-model-status"><AutosaveStatus status={status}/></span>
+        <AutosaveStatus status={status}/>
+      </div>}
+    </div>
+    {expanded && <div ref={editor} className="stage-model-editor" onBlur={leaveEditor}>
+      <div className="stage-model-editor-row">
+        <ModelPicker label={`${name} models`} value={value} onChange={changeModels}/>
+        <Button type="button" size="small" variant="tertiary" data-color="danger" className="stage-model-clear"
+          icon={<TrashIcon aria-hidden/>} title="Clear model override" aria-label="Clear model override"
+          onClick={() => changeModels([])}/>
       </div>
-    </div>
-    <div className="stage-model-editor" hidden={!expanded}>
-      <ModelPicker label={`${name} models`} value={value} onChange={setValue}
-        description={`Tried in order. Leave blank to inherit ${chainText(inherited)}.`}/>
-    </div>
+    </div>}
   </section>;
 }
 

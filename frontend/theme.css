@@ -268,28 +268,25 @@ body { margin: 0; }
 .phase-list { display: grid; gap: var(--ax-space-12); }
 .phase-card { min-width: 0; }
 .stage-row { display: flex; align-items: center; gap: var(--ax-space-12); flex-wrap: wrap; min-width: 0; }
-.stage-model-summary { display: flex; align-items: center; justify-content: flex-end; gap: var(--ax-space-8); flex: 1 1 24rem; flex-wrap: wrap; min-width: 0; }
+.stage-model-summary { display: flex; align-items: center; gap: var(--ax-space-8); flex-wrap: wrap; min-width: 0; }
 .stage-model-default {
-  flex: 1 1 12rem;
+  flex: 0 1 auto;
+  max-width: min(100%, 34rem);
   min-width: 0;
   overflow: hidden;
-  text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ax-text-neutral-subtle);
   font: .8125rem ui-monospace, monospace;
 }
-/* Reserve the reset and status slots so rows do not shift when one appears. */
-.stage-model-reset { flex: none; visibility: hidden; }
-.stage-model-reset.is-active { visibility: visible; }
-.stage-model-reset.aksel-button[data-variant="tertiary"] { color: var(--ax-text-accent); }
-.stage-model-reset.aksel-button[data-variant="tertiary"]:hover { color: var(--ax-text-accent); background: var(--ax-bg-accent-moderate-hoverA); }
-.stage-model-status { flex: none; min-width: 7rem; text-align: right; }
-.stage-model-status .autosave-status { white-space: nowrap; }
+/* Clearing inside the editor is the way back to the inherited default. */
+.stage-model-editor-row { display: flex; align-items: flex-start; gap: var(--ax-space-12); }
+.stage-model-editor-row .model-picker { flex: 1 1 auto; min-width: 0; }
+.stage-model-clear.aksel-button[data-variant="tertiary"],
+.stage-model-clear.aksel-button[data-variant="tertiary"]:hover { color: var(--ax-text-danger); }
 .stage-model-editor,
 .stage-settings { margin-top: var(--ax-space-12); padding-top: var(--ax-space-12); border-top: 1px solid var(--ax-border-subtle); max-width: 55rem; min-width: 0; overflow-wrap: anywhere; }
 .stage-settings .aksel-form-field { max-width: 22rem; }
-.stage-model-editor[hidden] { display: none; }
 /* Model pickers: a Winnow multi-select, grouped by entrypoint. Align the
    control surface with Aksel's own inputs, then let selected chips use the
    accent surface so they stand out from it instead of blending in. */
