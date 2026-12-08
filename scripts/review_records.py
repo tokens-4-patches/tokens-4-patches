@@ -1,6 +1,7 @@
 """Index saved project findings and maintain reversible operator review decisions."""
 import json
 import re
+import shutil
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -10,6 +11,7 @@ from collect_status import read_json
 from repo_config import normalize, parse
 from target_visibility import load as load_visibility
 import model_config
+import scan_config
 from serve_status import project_activity
 from run_status import progress as run_progress
 from spend import total_project_spend
@@ -147,6 +149,10 @@ def inventory(root, db, jobs=None):
     config = root / 'config/repos.txt'
     pool = set(parse(config.read_text())) if config.exists() else set()
     visibility = load_visibility(config)
+    try:
+        overrides = scan_config.load(scan_config.default_path(config))['targets']
+    except (OSError, ValueError):
+        overrides = None
     counts = Counter(row['repo'] for row in rows)
     state = root / 'state'
     active, spend = project_activity(root / 'runs', state / 'opencode-v1/data/opencode/opencode.db', state, jobs or state)
@@ -156,10 +162,17 @@ def inventory(root, db, jobs=None):
         projects.append(dict(repo=repo, count=counts[repo], visibility=('Unlisted' if repo not in pool
                              else 'Public' if visibility.get(repo, True) else 'Private'), running=repo in active,
                              run=progress.get(repo), spend=None if spend is None else spend.get(repo),
+                             autosubmit=None if overrides is None else not overrides.get(
+                                 repo, {}).get('exclude_from_auto_submit', False),
                              model=model_config.load(model_config.patch_model_path(repo))))
     default_chain = model_config.load_chain(model_config.scan_model_path(root))
+    try:
+        usage = shutil.disk_usage(root)
+        disk = {'used': usage.used, 'free': usage.free, 'total': usage.total}
+    except OSError:
+        disk = None
     return {'projects': projects, 'findings': rows, 'total_spend_usd': total_project_spend(spend),
-            'default_model': default_chain[0] if default_chain else ''}
+            'default_model': default_chain[0] if default_chain else '', 'disk': disk}
 
 
 def set_decision(root, db, repo, fid, decision):

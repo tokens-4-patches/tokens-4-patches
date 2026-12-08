@@ -47,7 +47,8 @@ class ReportStagesTest(unittest.TestCase):
         set_setting(self.config, repo, 'inherit_reporting', True)
         target = profile(self.config)['targets'][repo]
         self.assertIsNone(target['phases'])
-        self.assertFalse(target['excluded'])
+        # Autosubmit is managed from the project table, so resetting phases keeps it.
+        self.assertTrue(target['excluded'])
         self.assertEqual(target['models'], {'3':['openrouter/vendor/reviewer'],'6':['openrouter/vendor/report']})
         set_setting(self.config, repo, 'report_model', '')
         self.assertEqual(profile(self.config)['targets'][repo]['models'], {'3':['openrouter/vendor/reviewer']})

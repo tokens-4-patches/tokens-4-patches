@@ -126,7 +126,15 @@ body { margin: 0; }
 .add-target { margin-top: var(--ax-space-32); }
 .sign-in { max-width: 35rem; }
 .settings-fields { max-width: 52rem; gap: var(--ax-space-24); }
-.limits-footer { display: grid; gap: var(--ax-space-24); max-width: 64rem; margin-top: var(--ax-space-48); }
+.limits-footer {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  align-items: start;
+  gap: var(--ax-space-24) var(--ax-space-32);
+  max-width: 64rem;
+  margin-top: var(--ax-space-48);
+}
+.limits-groups { display: grid; gap: var(--ax-space-24); min-width: 0; }
 .limits-group { display: grid; grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr); align-items: start; gap: var(--ax-space-8) var(--ax-space-24); }
 .limits-heading { display: grid; gap: var(--ax-space-2); color: var(--ax-text-neutral-subtle); font-size: .8125rem; font-weight: 600; }
 .limits-heading small { font-weight: 400; }

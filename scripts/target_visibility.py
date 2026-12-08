@@ -43,7 +43,12 @@ def atomic_text(path: Path, text: str) -> None:
             Path(out.name).unlink(missing_ok=True)
 
 
-def change_pool(config: Path, raw: str, action: str) -> None:
+def change_pool(config: Path, raw: str, action: str) -> bool:
+    """Add or remove a target, returning True only for a genuinely new target.
+
+    A restored target keeps its earlier settings, so callers can use the return
+    value to apply defaults that belong only to a first-time target.
+    """
     if not isinstance(raw, str) or action not in ('add', 'remove'):
         raise ValueError('Invalid project change')
     slug = normalize(raw)
@@ -54,20 +59,23 @@ def change_pool(config: Path, raw: str, action: str) -> None:
         text = config.read_text() if config.exists() else ''
         choices = load(config)
         existing = {r.casefold(): r for r in parse(text)}
+        known = False
         if action == 'add':
             if slug.casefold() in existing:
-                return
+                return False
+            known = any(r.casefold() == slug.casefold() for r in choices)
             slug = next((r for r in choices if r.casefold() == slug.casefold()), slug)
             choices.setdefault(slug, False)
             text = text + ('\n' if text and not text.endswith('\n') else '') + slug + '\n'
         else:
             if slug.casefold() not in existing:
-                return
+                return False
             choices.setdefault(existing[slug.casefold()], True)
             text = ''.join(line for line in text.splitlines(keepends=True)
                            if not any(r.casefold() == slug.casefold() for r in parse(line)))
         atomic_text(path, json.dumps(choices, indent=2, sort_keys=True) + '\n')
         atomic_text(config, text)
+        return action == 'add' and not known
 
 
 def set_public(config: Path, repo: str, public: bool) -> None:

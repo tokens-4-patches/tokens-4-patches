@@ -174,7 +174,6 @@ def set_setting(config, repo, field, value):
                 values.pop(stage, None)
         elif inherit:
             section.pop('phases', None)
-            section.pop('exclude_from_auto_submit', None)
         elif phase:
             stage, _, enabled = phase
             base = selection(document(schedule_path).get('phases', DEFAULT_PHASES))

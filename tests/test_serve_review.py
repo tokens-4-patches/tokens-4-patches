@@ -214,6 +214,7 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(json.loads(usage)['models'], [])
         def inventory():
             return json.loads(self.request(route='/api/inventory', headers=headers)[2])
+        self.assertGreater(inventory()['disk']['total'], 0)
         self.assertEqual(inventory()['findings'][0]['summary'], 'Review this record.')
         decision = json.dumps({'repo': 'owner/project', 'id': 'CC-01', 'decision': 'irrelevant'})
         self.assertEqual(self.request('POST', '/api/review', body=decision)[0], 401)
@@ -262,6 +263,14 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(post('/api/targets', repo='Acme/New', action='add'), 200)
         self.assertEqual(config.read_text().count('acme/new'), 1)
         self.assertNotIn('acme/new', public_status(root/'runs', self.db, config)['pool'])
+        self.assertTrue(inventory()['stages']['targets']['acme/new']['excluded'])
+        self.assertFalse(next(p['autosubmit'] for p in inventory()['projects'] if p['repo'] == 'acme/new'))
+        self.assertEqual(post('/api/report-stages', repo='acme/new', field='submit_advisories', value=True), 200)
+        self.assertTrue(next(p['autosubmit'] for p in inventory()['projects'] if p['repo'] == 'acme/new'))
+        self.assertEqual(post('/api/targets', repo='acme/new', action='remove'), 200)
+        self.assertEqual(post('/api/targets', repo='acme/new', action='add'), 200)
+        # Restoring a removed target keeps its autosubmit choice.
+        self.assertTrue(next(p['autosubmit'] for p in inventory()['projects'] if p['repo'] == 'acme/new'))
         self.assertEqual(post('/api/patch-model', repo=None, model='vendor/default'), 200)
         self.assertEqual(post('/api/patch-model', repo='acme/new', model='vendor/custom'), 200)
         self.assertEqual(model_config.patch_model('Acme/New', None), 'openrouter/vendor/custom')

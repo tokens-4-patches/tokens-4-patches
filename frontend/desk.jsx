@@ -487,6 +487,10 @@ function Records({ data, busy, change, request, message }) {
   function visibility(row) {
     change('/api/visibility', {repo: row.repo, public: row.visibility === 'Private'}, 'Project visibility saved.');
   }
+  function autosubmit(row) {
+    change('/api/report-stages', {repo: row.repo, field: 'submit_advisories', value: !row.autosubmit},
+      'Autosubmit setting saved.');
+  }
   function startDelete(repo) {
     setDeleteError(''); setDeleteAttempt(false); setDeleting(repo);
   }
@@ -513,6 +517,11 @@ function Records({ data, busy, change, request, message }) {
     {id: 'repo', header: 'Project', isRowHeader: true, width: {defaultValue: 280, grow: 1}, bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.repo}</Link>},
     {id: 'visibility', header: 'Public listing', width: {defaultValue: 190}, bodyCell: r => r.visibility === 'Unlisted' ? 'Removed'
       : <Switch className="visibility-switch" size="small" checked={r.visibility === 'Public'} disabled={busy} onChange={() => visibility(r)}>{r.visibility}</Switch>},
+    {id: 'autosubmit', header: 'Autosubmit advisory', width: {defaultValue: 200, autoResizeOnce: true, resizeMin: 170, resizeMax: 250},
+      bodyCell: r => r.visibility === 'Unlisted' ? <span className="muted">Removed</span>
+        : r.autosubmit === null ? <span className="muted">Unavailable</span>
+        : <Switch className="visibility-switch" size="small" checked={r.autosubmit} disabled={busy}
+            aria-label={`Autosubmit advisory for ${r.repo}`} onChange={() => autosubmit(r)}>{r.autosubmit ? 'On' : 'Off'}</Switch>},
     {id: 'count', header: 'Findings', align: 'right', width: {defaultValue: 120},
       bodyCell: r => <Link href={'/findings.html?project=' + encodeURIComponent(r.repo)}>{r.count}</Link>},
     {id: 'running', header: 'Activity', width: {defaultValue: 210}, bodyCell: r => <Activity row={r} queued={data.queued?.includes(r.repo)} onOpen={() => setInspecting(r.repo)}/>},
@@ -654,7 +663,7 @@ function Limits({ github, zai, opencodeGo }) {
     const item = resources[name];
     return `${rateNames[name]}: ${Number(item.used || 0).toLocaleString()}/${Number(item.limit || 0).toLocaleString()}`;
   }).join(' · ');
-  return <section className="limits-footer" aria-label="API limits">
+  return <section className="limits-groups" aria-label="API limits">
     {core && <section className="limits-group" aria-label="GitHub API limits">
       <div className="limits-heading"><span>GitHub API</span></div>
       <div className="limits-body"><div className="limits-rows">
@@ -693,6 +702,34 @@ function Limits({ github, zai, opencodeGo }) {
         {opencodeGo.error && <BodyShort size="small" role="alert">{opencodeGo.error}{opencodeGo.source === 'live' ? ' Showing the last successful sample.' : ''}</BodyShort>}
       </div>
     </section>}
+  </section>;
+}
+
+function formatBytes(value) {
+  let number = Number(value) || 0;
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let unit = 0;
+  while (number >= 1024 && unit < units.length - 1) {
+    number /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 || number >= 10 ? Math.round(number) : number.toFixed(1)} ${units[unit]}`;
+}
+
+function DiskUsage({ disk }) {
+  const used = Number(disk?.used), total = Number(disk?.total);
+  if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) return null;
+  const percent = Math.min(100, (used / total) * 100);
+  const tone = percent >= 90 ? 'danger' : percent >= 75 ? 'warning' : 'info';
+  return <section className="limits-group disk-usage" aria-label="Disk usage">
+    <div className="limits-heading"><span>Disk</span><small>{formatBytes(disk.free)} free</small></div>
+    <div className="limits-body"><div className="limits-rows"><div className="limit-row">
+      <span className="limit-label">Data root</span>
+      <div className="limit-progress">
+        <ProgressBar size="small" value={used} valueMax={total} data-color={tone} aria-label="Data root disk usage"/>
+      </div>
+      <span className="limit-detail">{percent.toFixed(0)}% · {formatBytes(used)} of {formatBytes(total)}</span>
+    </div></div></div>
   </section>;
 }
 
@@ -785,7 +822,10 @@ function Desk() {
             <Panel title="Scanner stages"><StageCards profile={data.stages} busy={busy} change={refresh}/></Panel>
             <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/>
         </ExpansionCard.Content>
-      </ExpansionCard>}{!findingsPage && <Limits github={data.github_rate} zai={data.zai_usage} opencodeGo={data.opencode_go_usage}/>}</ModelCatalogProvider>}
+      </ExpansionCard>}{!findingsPage && <section className="limits-footer" aria-label="Usage and disk">
+        <Limits github={data.github_rate} zai={data.zai_usage} opencodeGo={data.opencode_go_usage}/>
+        <DiskUsage disk={data.disk}/>
+      </section>}</ModelCatalogProvider>}
   </Shell>;
 }
 createRoot(document.getElementById('root')).render(<Desk/>);

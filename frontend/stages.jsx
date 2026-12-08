@@ -102,7 +102,6 @@ export function StageCards({ profile, repo = null, busy, change }) {
   const override = repo ? profile.targets[repo] : null;
   const selected = override?.phases ?? profile.phases;
   const settings = profile.submission;
-  const targetAllows = !override?.excluded;
   async function save(field, value, message = 'Scanner settings saved.') {
     const ok = await change('/api/report-stages', {repo, field, value}, message);
     setError(!ok);
@@ -114,41 +113,41 @@ export function StageCards({ profile, repo = null, busy, change }) {
     {repo && <BodyShort size="small">{override?.phases ? `Target phase selection: ${selected.join(', ')}` : `Using global phase selection: ${selected.join(', ')}`}</BodyShort>}
     <div className="phase-list">{stageNames.map((name, index) => {
       const id = String(index + 1), advisory = id === '7';
+      if (advisory && repo) return null;
       const inherited = modelChain((repo && profile.models[id]) || profile.base_models || profile.base);
       const savedModel = modelChain(repo ? override?.models?.[id] : profile.models[id]);
-      const control = <Checkbox disabled={busy} checked={advisory ? (repo ? targetAllows : settings.submit_advisories) : selected.includes(id)}
+      const control = <Checkbox disabled={busy} checked={advisory ? settings.submit_advisories : selected.includes(id)}
         onChange={e => save(advisory ? 'submit_advisories' : 'phase_enabled', advisory ? e.target.checked : {phase: id, enabled: e.target.checked})}>
-        {advisory && repo ? 'Allow GitHub submission for this target' : name}</Checkbox>;
+        {name}</Checkbox>;
       if (!advisory) return <PhaseModel key={`${repo}:${id}`} phase={id} name={name}
         saved={savedModel} inherited={inherited} save={save} control={control}/>;
       return <section key={id} className="stage-card">
         <div className="stage-row">{control}</div>
         <div className="stage-settings stack">
-          {repo ? <BodyShort size="small">{settings.submit_advisories ? (targetAllows ? 'Included in global submissions.' : 'Excluded for this target.') : 'Global submission is off.'} Mode and cycle limit come from global settings.</BodyShort>
-            : <><HGrid className="aligned-fields stage-field-grid" gap="space-12 space-24"
-                columns={{xs: 1, sm: "repeat(2, minmax(0, 20rem))"}}>
-                <Select label="GitHub submission type" value={settings.advisory_mode} disabled={busy} onChange={e => save('advisory_mode', e.target.value)}>
-                  <option value="report">Private report</option><option value="advisory">Draft security advisory</option></Select>
-                <Select label="Maximum advisories per cycle" value={settings.max_advisories_per_cycle} disabled={busy} onChange={e => save('max_advisories_per_cycle', Number(e.target.value))}>
-                  {Array.from({length:10}, (_, i) => <option key={i+1}>{i+1}</option>)}</Select>
-              </HGrid>
-              <HGrid className="aligned-fields stage-field-grid" gap="space-12 space-24"
-                columns={{xs: 1, sm: "repeat(2, minmax(0, 20rem))"}}>
-                <Select label="Minimum severity" description="Automatic submission skips findings rated below this." value={settings.advisory_min_severity} disabled={busy} onChange={e => save('advisory_min_severity', e.target.value)}>
-                  <option value="info">Info</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></Select>
-                <Select label="Minimum confidence" description="Automatic submission skips findings rated below this." value={settings.advisory_min_confidence} disabled={busy} onChange={e => save('advisory_min_confidence', e.target.value)}>
-                  <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="confirmed">Confirmed</option></Select>
-              </HGrid>
-              <Checkbox checked={settings.advisory_dry_run} disabled={busy}
-                description="Save what would be sent without creating a report or advisory on GitHub."
-                onChange={async e => {
-                  if (e.target.checked || await confirm({title: 'Allow real GitHub submissions?',
-                    description: 'An automatic cycle may create a private report or draft advisory without another preview.',
-                    confirmLabel: 'Allow submissions', danger: true})) save('advisory_dry_run', e.target.checked);
-                }}>Preview only (dry run)</Checkbox></>}
+          <HGrid className="aligned-fields stage-field-grid" gap="space-12 space-24"
+            columns={{xs: 1, sm: "repeat(2, minmax(0, 20rem))"}}>
+            <Select label="GitHub submission type" value={settings.advisory_mode} disabled={busy} onChange={e => save('advisory_mode', e.target.value)}>
+              <option value="report">Private report</option><option value="advisory">Draft security advisory</option></Select>
+            <Select label="Maximum advisories per cycle" value={settings.max_advisories_per_cycle} disabled={busy} onChange={e => save('max_advisories_per_cycle', Number(e.target.value))}>
+              {Array.from({length:10}, (_, i) => <option key={i+1}>{i+1}</option>)}</Select>
+          </HGrid>
+          <HGrid className="aligned-fields stage-field-grid" gap="space-12 space-24"
+            columns={{xs: 1, sm: "repeat(2, minmax(0, 20rem))"}}>
+            <Select label="Minimum severity" description="Automatic submission skips findings rated below this." value={settings.advisory_min_severity} disabled={busy} onChange={e => save('advisory_min_severity', e.target.value)}>
+              <option value="info">Info</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></Select>
+            <Select label="Minimum confidence" description="Automatic submission skips findings rated below this." value={settings.advisory_min_confidence} disabled={busy} onChange={e => save('advisory_min_confidence', e.target.value)}>
+              <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="confirmed">Confirmed</option></Select>
+          </HGrid>
+          <Checkbox checked={settings.advisory_dry_run} disabled={busy}
+            description="Save what would be sent without creating a report or advisory on GitHub."
+            onChange={async e => {
+              if (e.target.checked || await confirm({title: 'Allow real GitHub submissions?',
+                description: 'An automatic cycle may create a private report or draft advisory without another preview.',
+                confirmLabel: 'Allow submissions', danger: true})) save('advisory_dry_run', e.target.checked);
+            }}>Preview only (dry run)</Checkbox>
         </div></section>;
     })}</div>
-    {repo && <div><Button type="button" variant="secondary" disabled={busy} onClick={() => save('inherit_reporting', true)}>Match global phase selection and inclusion</Button></div>}
+    {repo && <div><Button type="button" variant="secondary" disabled={busy} onClick={() => save('inherit_reporting', true)}>Match global phase selection</Button></div>}
     {error && <BodyShort role="alert">Change not saved. Check the saved settings and keep at least one phase selected.</BodyShort>}
     {confirmDialog}
   </div>;

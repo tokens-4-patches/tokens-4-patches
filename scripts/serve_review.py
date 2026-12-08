@@ -26,7 +26,7 @@ from serve_dashboard import STATUSES as PATCH_STATUSES
 from serve_status import public_cycle, usage_status
 from target_visibility import change_pool, set_public
 from remediate import GHSA, repository
-from repo_config import parse
+from repo_config import normalize, parse
 import review_submission
 import report_stages
 import run_now
@@ -261,7 +261,11 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     if body['action'] == 'delete':
                         result = target_purge.purge(data_root, db_path, body['repo'], jobs)
                         return self.respond(200, json.dumps({'removed': result}).encode(), 'application/json')
-                    change_pool(config, body['repo'], body['action'])
+                    repo = normalize(body['repo'])
+                    if change_pool(config, repo, body['action']):
+                        # New targets start with automatic advisory submission
+                        # off; a restored target keeps what it had before.
+                        report_stages.set_setting(config.parent, repo, 'submit_advisories', False)
                 elif self.path == '/api/run':
                     result = run_now.start(data_root, config, body['repo'])
                     return self.respond(200, json.dumps(result).encode(), 'application/json')
