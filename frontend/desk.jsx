@@ -40,8 +40,17 @@ const releaseTones = {
 };
 const severityTones = { critical: 'danger', high: 'danger', medium: 'warning', low: 'info', info: 'neutral' };
 const confidenceTones = { confirmed: 'success', high: 'info', medium: 'warning', low: 'neutral' };
+const severityOrder = ['info', 'low', 'medium', 'high', 'critical'];
+const confidenceOrder = ['low', 'medium', 'high', 'confirmed'];
 const ratingTag = (value, tones) => value
   ? <StatusTag value={String(value).toLowerCase()} label={String(value).toUpperCase()} tone={tones[String(value).toLowerCase()]}/> : '—';
+const ratingRank = (value, order) => {
+  const index = order.indexOf(String(value || '').toLowerCase());
+  return index < 0 ? null : index;
+};
+// Sort ratings by meaning rather than by their display text.
+const sortValues = row => ({ ...row, severity: ratingRank(row.severity, severityOrder),
+  confidence: ratingRank(row.confidence, confidenceOrder) });
 const blockedNames = {
   private_vulnerability_reporting_disabled: 'Private vulnerability reporting is disabled. A detail-free enablement issue was opened so the owner can turn it on.',
   security_policy: 'The repository has a security policy. Follow it instead of opening a public issue.',
@@ -542,7 +551,7 @@ function Records({ data, busy, change, request, message }) {
   const statusMatches = r => !findingsPage || filter === 'all'
     || (filter === 'active' ? activeFinding(r) : r.review === filter || r.state === filter);
   const rows = (findingsPage ? data.findings : data.projects).filter(r => statusMatches(r) && [r.repo, r.title, r.id, r.severity, r.confidence].some(v => v?.toLowerCase().includes(search)))
-    .sort((a, b) => compareGridRows(a, b, sortOrder, r => r, idFor));
+    .sort((a, b) => compareGridRows(a, b, sortOrder, sortValues, idFor));
   const pages = Math.max(1, Math.ceil(rows.length / 20));
   const current = Math.min(page, pages);
   useEffect(() => {
