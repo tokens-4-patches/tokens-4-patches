@@ -30,6 +30,9 @@ function PhaseModel({ phase, name, saved, inherited, save, control }) {
   }, [expanded]);
   const status = useAutosave(value, initial, models => save('phase_model', {phase, models}, null));
   const overridden = value.length > 0;
+  // An override is always shown expanded. Only the inherited default is a
+  // compact row, so an override can never be mistaken for a default at a glance.
+  const editorOpen = overridden || expanded;
   function changeModels(next) {
     setValue(next);
     if (!next.length) {
@@ -44,16 +47,16 @@ function PhaseModel({ phase, name, saved, inherited, save, control }) {
   return <section className="stage-card">
     <div className="stage-row">
       {control}
-      {!expanded && <div className="stage-model-summary">
+      {!editorOpen && <div className="stage-model-summary">
         <Button ref={choose} type="button" size="small" variant="tertiary"
-          onClick={() => setExpanded(true)}>{overridden ? 'Change model' : 'Choose model'}</Button>
-        <span className="stage-model-default" title={overridden ? chainText(value) : `default: ${chainText(inherited)}`}>
-          {overridden ? `override: ${chainText(value)}` : `default: ${chainText(inherited)}`}
+          onClick={() => setExpanded(true)}>Choose model</Button>
+        <span className="stage-model-default" title={`default: ${chainText(inherited)}`}>
+          {`default: ${chainText(inherited)}`}
         </span>
         <AutosaveStatus status={status}/>
       </div>}
     </div>
-    {expanded && <div ref={editor} className="stage-model-editor" onBlur={leaveEditor}>
+    {editorOpen && <div ref={editor} className="stage-model-editor" onBlur={leaveEditor}>
       <div className="stage-model-editor-row">
         <ModelPicker label={`${name} models`} value={value} onChange={changeModels}/>
         <Button type="button" size="small" variant="tertiary" data-color="danger" className="stage-model-clear"
