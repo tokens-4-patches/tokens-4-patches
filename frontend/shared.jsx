@@ -4,6 +4,7 @@ import { MoonIcon, SunIcon } from "@navikt/aksel-icons";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { CodeBlock } from "./code";
 import { en } from "@navikt/ds-react/locales";
 import "@navikt/ds-css";
 import "./theme.css";
@@ -90,8 +91,23 @@ export function MarkdownText({ children, className = "" }) {
   return <div className={`markdown ${className}`.trim()}>
     <Markdown remarkPlugins={[remarkGfm]} components={{
       a: ({ node, ...props }) => <a {...props} target="_blank" rel="noreferrer noopener"/>,
+      // Fenced blocks arrive as <pre><code class="language-…">. Replace the
+      // pair with one highlighted block so a diff can colour individual rows.
+      pre: ({ children }) => {
+        const code = React.Children.toArray(children).find(React.isValidElement);
+        if (!code) return <pre>{children}</pre>;
+        const match = /(?:^|\s)language-([^\s]+)/.exec(code.props.className || "");
+        return <CodeBlock language={match && match[1]} code={childText(code.props.children).replace(/\n$/, "")}/>;
+      },
     }}>{String(children)}</Markdown>
   </div>;
+}
+
+function childText(value) {
+  if (value === null || value === undefined || typeof value === "boolean") return "";
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map(childText).join("");
+  return React.isValidElement(value) ? childText(value.props.children) : "";
 }
 
 export function PageIntro({ title, description, action, className = "" }) {

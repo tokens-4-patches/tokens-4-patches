@@ -11,6 +11,7 @@
     "@navikt/ds-css": "8.24.0",
     "@navikt/ds-react": "8.24.0",
     "fuse.js": "7.1.0",
+    "prismjs": "1.30.0",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "react-markdown": "10.1.0",
