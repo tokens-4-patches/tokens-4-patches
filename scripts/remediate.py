@@ -25,6 +25,8 @@ REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")
 GHSA = re.compile(r"GHSA-[23456789cfghjmpqrvwx]{4}(?:-[23456789cfghjmpqrvwx]{4}){2}")
 SHA = re.compile(r"[0-9a-f]{40}")
 SECTIONS = {"Summary", "Target context", "Affected code", "Root cause analysis", "Remediation idea"}
+CREDIT_TYPES = frozenset({"analyst", "finder", "reporter", "coordinator", "remediation_developer",
+                          "remediation_reviewer", "remediation_verifier", "tool", "sponsor", "other"})
 TITLE = "Proposed security fix"
 
 
@@ -57,6 +59,37 @@ def advisory(token, repo, ghsa):
             or type(fork_id) is not int or fork_id <= 0):
         raise patch_agent.NeedsReview("The report needs to be accepted and have a separate temporary private fork.")
     return data, {"name": name, "id": fork_id}
+
+
+def bot_login(token):
+    """The login the worker token acts as, for advisory credits."""
+    data = github_rate.api_json(token, "/user")
+    login = data.get("login") if isinstance(data, dict) else None
+    if not isinstance(login, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,99}", login):
+        raise ValueError("GitHub returned an invalid login.")
+    return login
+
+
+def claim_credit(token, repo, ghsa, login=None):
+    """Add the worker to the advisory's credits unless it is already there.
+
+    GitHub replaces the whole credits array, so read the current one first.
+    The worker reported the finding, so "reporter" is the matching credit type.
+    """
+    data = github(token, repo, f"/security-advisories/{ghsa}")
+    if not isinstance(data, dict) or data.get("state") in ("closed", "withdrawn"):
+        return False
+    login = login or bot_login(token)
+    credits = []
+    for item in data.get("credits") or []:
+        if (isinstance(item, dict) and isinstance(item.get("login"), str)
+                and item.get("type") in CREDIT_TYPES):
+            credits.append({"login": item["login"], "type": item["type"]})
+    if any(item["login"].casefold() == login.casefold() for item in credits):
+        return False
+    github(token, repo, f"/security-advisories/{ghsa}",
+           {"credits": credits + [{"login": login, "type": "reporter"}]}, method="PATCH")
+    return True
 
 
 def branch_sha(token, repo, branch, *, optional=False):

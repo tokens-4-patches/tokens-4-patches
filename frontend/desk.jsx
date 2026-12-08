@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ActionMenu, Accordion, Alert, BodyShort, Button, Dialog, Heading, Link, Pagination, ProgressBar, Select, Switch, TextField } from '@navikt/ds-react';
+import { ActionMenu, Alert, BodyShort, Button, Dialog, ExpansionCard, Heading, Link, Pagination, ProgressBar, Select, Switch, TextField } from '@navikt/ds-react';
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
 import { ExternalLink, MarkdownText, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd, useConfirmDialog } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
@@ -38,6 +38,10 @@ const releaseTones = {
   pull_request_opened: 'info', pull_request_merged: 'success',
   pull_request_closed: 'neutral', advisory_closed: 'neutral',
 };
+const severityTones = { critical: 'danger', high: 'danger', medium: 'warning', low: 'info', info: 'neutral' };
+const confidenceTones = { confirmed: 'success', high: 'info', medium: 'warning', low: 'neutral' };
+const ratingTag = (value, tones) => value
+  ? <StatusTag value={String(value).toLowerCase()} label={String(value).toUpperCase()} tone={tones[String(value).toLowerCase()]}/> : '—';
 const blockedNames = {
   private_vulnerability_reporting_disabled: 'Private vulnerability reporting is disabled. A detail-free enablement issue was opened so the owner can turn it on.',
   security_policy: 'The repository has a security policy. Follow it instead of opening a public issue.',
@@ -165,6 +169,8 @@ function Submission({ item, request, change, busy, decision }) {
 
 function detailValue(key, value) {
   if (['created_at', 'updated_at', 'submitted_at'].includes(key)) return <Timestamp value={value}/>;
+  if (key === 'severity') return ratingTag(value, severityTones);
+  if (key === 'confidence') return ratingTag(value, confidenceTones);
   if (key === 'github' || key === 'patch') return <StatusTag value={value} label={key === 'github' ? advisoryNames[value] || value : releasePatchNames[value] || value}
     tone={releaseTones[value]}/>;
   return value;
@@ -486,6 +492,8 @@ function Records({ data, busy, change, request, message }) {
     {id: 'title', header: 'Finding', isRowHeader: true, width: {defaultValue: 340, grow: 3}, bodyCell: r => <span className="cell-stack"><strong>{r.title}</strong><small>{r.id}</small></span>},
     {id: 'repo', header: 'Project', width: {defaultValue: 240, grow: 1}},
     {id: 'state', header: 'Scan result', width: {defaultValue: 128, autoResizeOnce: true, resizeMin: 96, resizeMax: 160}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
+    {id: 'severity', header: 'Severity', width: {defaultValue: 110, autoResizeOnce: true, resizeMin: 96, resizeMax: 140}, bodyCell: r => ratingTag(r.severity, severityTones)},
+    {id: 'confidence', header: 'Confidence', width: {defaultValue: 130, autoResizeOnce: true, resizeMin: 104, resizeMax: 160}, bodyCell: r => ratingTag(r.confidence, confidenceTones)},
     {id: 'review', header: 'GitHub', width: {defaultValue: 160, autoResizeOnce: true, resizeMin: 120, resizeMax: 200}, bodyCell: r => {
       const release = releaseStatus(r);
       return <StatusTag value={r.review} label={release.label} tone={release.tone}/>;
@@ -533,7 +541,7 @@ function Records({ data, busy, change, request, message }) {
   const search = query.trim().toLowerCase();
   const statusMatches = r => !findingsPage || filter === 'all'
     || (filter === 'active' ? activeFinding(r) : r.review === filter || r.state === filter);
-  const rows = (findingsPage ? data.findings : data.projects).filter(r => statusMatches(r) && [r.repo, r.title, r.id].some(v => v?.toLowerCase().includes(search)))
+  const rows = (findingsPage ? data.findings : data.projects).filter(r => statusMatches(r) && [r.repo, r.title, r.id, r.severity, r.confidence].some(v => v?.toLowerCase().includes(search)))
     .sort((a, b) => compareGridRows(a, b, sortOrder, r => r, idFor));
   const pages = Math.max(1, Math.ceil(rows.length / 20));
   const current = Math.min(page, pages);
@@ -751,10 +759,11 @@ function Desk() {
     <PageIntro title={title} description={findingsPage ? 'Review saved findings, submissions and patch progress.' : 'Manage targets, visibility and access to private advisories.'}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <Accordion className="settings-accordion">
-        <Accordion.Item>
-          <Accordion.Header>Settings</Accordion.Header>
-          <Accordion.Content>
+      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <ExpansionCard className="settings-accordion" aria-label="Settings">
+        <ExpansionCard.Header>
+          <ExpansionCard.Title>Settings</ExpansionCard.Title>
+        </ExpansionCard.Header>
+        <ExpansionCard.Content>
             <BodyShort className="muted settings-summary">Default models, entrypoint keys, scanner stages and GitHub access. Set once and leave.</BodyShort>
             {data.stages && <Panel title="Default models"><ModelCatalogStatus/>
               <ModelForm saved={data.stages.base_saved_models || data.stages.base_saved} change={refresh} endpoint="/api/scan-model" label="Default models"
@@ -766,9 +775,8 @@ function Desk() {
             </details>
             <Panel title="Scanner stages"><StageCards profile={data.stages} busy={busy} change={refresh}/></Panel>
             <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/>
-          </Accordion.Content>
-        </Accordion.Item>
-      </Accordion>}{!findingsPage && <Limits github={data.github_rate} zai={data.zai_usage} opencodeGo={data.opencode_go_usage}/>}</ModelCatalogProvider>}
+        </ExpansionCard.Content>
+      </ExpansionCard>}{!findingsPage && <Limits github={data.github_rate} zai={data.zai_usage} opencodeGo={data.opencode_go_usage}/>}</ModelCatalogProvider>}
   </Shell>;
 }
 createRoot(document.getElementById('root')).render(<Desk/>);

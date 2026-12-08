@@ -208,7 +208,7 @@ body { margin: 0; }
 .activity-dot.is-interrupted { background: var(--ax-text-warning); }
 .detail-body { display: grid; gap: var(--ax-space-12); padding: var(--ax-space-16) var(--ax-space-24); padding-inline-start: calc(50px + var(--ax-space-16)); }
 .finding-report-section { display: grid; gap: var(--ax-space-8); }
-.finding-stepper { display: grid; gap: var(--ax-space-12); padding-block: var(--ax-space-16); }
+.finding-stepper { display: grid; gap: var(--ax-space-12); padding-block: var(--ax-space-24); }
 .finding-stepper-scroll { overflow-x: auto; padding-bottom: var(--ax-space-4); }
 .finding-stepper-scroll .aksel-stepper { min-width: 46rem; }
 .finding-stepper .aksel-stepper__content { font-size: .875rem; }

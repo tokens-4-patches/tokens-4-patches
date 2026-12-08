@@ -509,7 +509,7 @@ class FindingsReviewTest(unittest.TestCase):
             evidence = root / 'runs' / work / 'itemdb/evidence' / fid / 'check.txt'
             evidence.parent.mkdir(parents=True)
             evidence.write_text('fixture')
-            finding.write_text(f'---\nid: {fid}\nstatus: CONFIRMED\nconfidence: CONFIRMED\ntitle: Test record\n---\n## Summary\nTest summary\n')
+            finding.write_text(f'---\nid: {fid}\nstatus: CONFIRMED\nseverity: MEDIUM\nconfidence: CONFIRMED\ntitle: Test record\n---\n## Summary\nTest summary\n')
         automatic = review_submission.automatic
         empty = {'previewed': [], 'submitted': [], 'failed': [], 'uncertain': []}
         self.assertEqual(automatic(root, self.db, 'report', 1, dry_run=True), {**empty, 'previewed': ['example/project#CC-01']})
@@ -530,6 +530,7 @@ class FindingsReviewTest(unittest.TestCase):
         for mode, limit in (('report', 0), ('report', 11), ('report', True), ('bogus', 1)):
             with self.subTest(mode=mode, limit=limit), self.assertRaises(review_submission.ReviewError):
                 automatic(root, self.db, mode, limit)
+        (root / 'config/schedule.json').write_text(json.dumps({'submit_advisories': True}))
         with patch.object(github_credential, 'worker_token', return_value='fixture'), \
                 patch.object(review_submission, 'github', return_value={'ghsa_id': 'GHSA-2345-6789-cfgh'}) as send:
             self.assertEqual(automatic(root, self.db, 'report', 5)['submitted'], ['example/project#CC-01', 'other/project#CC-02', 'third/project#CC-03'])
@@ -561,6 +562,41 @@ class FindingsReviewTest(unittest.TestCase):
             db.execute('CREATE TABLE IF NOT EXISTS reviews (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)')
             db.execute('INSERT INTO reviews VALUES (?, ?)', ('unlisted/project#CC-04', '{"status":"irrelevant"}'))
         self.assertEqual(automatic(root, self.db, 'advisory', 5), empty)
+
+    def test_automatic_submission_respects_the_global_switch_and_rating_thresholds(self):
+        root = self.db.parent
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('example/project\n')
+        work = root / 'runs/project'
+        (work / 'meta.json').parent.mkdir(parents=True)
+        (work / 'meta.json').write_text('{"repo":"example/project"}')
+        findings = {
+            'CC-01': 'severity: LOW\nconfidence: CONFIRMED\n',
+            'CC-02': 'severity: HIGH\nconfidence: LOW\nvalidation:\n  status: CONFIRMED\n',
+        }
+        for fid, ratings in findings.items():
+            finding = work / 'itemdb/findings/CONFIRMED' / f'{fid}-test.md'
+            finding.parent.mkdir(parents=True, exist_ok=True)
+            evidence = work / 'itemdb/evidence' / fid / 'check.txt'
+            evidence.parent.mkdir(parents=True, exist_ok=True)
+            evidence.write_text('fixture')
+            finding.write_text(f'---\nid: {fid}\nstatus: CONFIRMED\n{ratings}title: Test record\n---\n'
+                               '## Summary\nTest summary\n')
+        schedule = root / 'config/schedule.json'
+        empty = {'previewed': [], 'submitted': [], 'failed': [], 'uncertain': []}
+        # Live submission stays off even if the caller invokes the step directly.
+        with self.assertRaisesRegex(review_submission.ReviewError, 'disabled'):
+            review_submission.automatic(root, self.db, 'report', 5)
+        self.assertEqual(review_submission.automatic(root, self.db, 'report', 5, dry_run=True), empty)
+        schedule.write_text(json.dumps({'submit_advisories': True}))
+        self.assertEqual(review_submission.automatic(root, self.db, 'report', 5, dry_run=True), empty)
+        schedule.write_text(json.dumps({'submit_advisories': True, 'advisory_min_severity': 'low'}))
+        self.assertEqual(review_submission.automatic(root, self.db, 'report', 5, dry_run=True)['previewed'],
+                         ['example/project#CC-01'])
+        schedule.write_text(json.dumps({'submit_advisories': True, 'advisory_min_severity': 'low',
+                                        'advisory_min_confidence': 'low'}))
+        self.assertEqual(review_submission.automatic(root, self.db, 'report', 5, dry_run=True)['previewed'],
+                         ['example/project#CC-01', 'example/project#CC-02'])
 
     def test_removed_target_is_purged_but_a_pool_or_running_target_is_kept(self):
         root = self.db.parent

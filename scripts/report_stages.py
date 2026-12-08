@@ -11,7 +11,9 @@ from target_visibility import atomic_text
 
 DEFAULT_PHASES = '1 2 3 4'
 PHASES = ('1', '2', '3', '4', '5', '6')
-SUBMISSION = {'submit_advisories': False, 'advisory_dry_run': True, 'advisory_mode': 'report', 'max_advisories_per_cycle': 1}
+SUBMISSION = {'submit_advisories': False, 'advisory_dry_run': True, 'advisory_mode': 'report',
+              'max_advisories_per_cycle': 1, 'advisory_min_severity': 'medium',
+              'advisory_min_confidence': 'high'}
 RUN = ('enabled', 'interval_minutes', 'jobs')
 GLOBAL = (*RUN, *SUBMISSION, 'report_enabled', 'report_model', 'phase_enabled', 'phase_model')
 TARGET = ('submit_advisories', 'report_enabled', 'report_model', 'inherit_reporting', 'phase_enabled', 'phase_model')
@@ -89,6 +91,10 @@ def validate(field, value):
     if field == 'advisory_mode' and value in ('report', 'advisory'):
         return value
     if field == 'max_advisories_per_cycle' and type(value) is int and 1 <= value <= 10:
+        return value
+    if field == 'advisory_min_severity' and value in schedule_config.VALID_SEVERITIES:
+        return value
+    if field == 'advisory_min_confidence' and value in schedule_config.VALID_CONFIDENCES:
         return value
     raise ValueError('Invalid reporting setting')
 

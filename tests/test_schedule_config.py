@@ -16,6 +16,8 @@ class ScheduleConfigTest(unittest.TestCase):
         self.assertFalse(DEFAULTS['enabled'])
         self.assertFalse(DEFAULTS['submit_advisories'])
         self.assertTrue(DEFAULTS['advisory_dry_run'])
+        self.assertEqual((DEFAULTS['advisory_min_severity'], DEFAULTS['advisory_min_confidence']),
+                         ('medium', 'high'))
         self.assertEqual(normalize(None), DEFAULTS)
         relaxed = normalize({'phases': '5,1 1', 'enabled': 'yes', 'interval_minutes': '45'})
         self.assertEqual(relaxed, {**DEFAULTS, 'phases': '1 5', 'enabled': True, 'interval_minutes': 45})
@@ -25,7 +27,8 @@ class ScheduleConfigTest(unittest.TestCase):
         self.assertEqual((relaxed['phases'], relaxed['jobs'], relaxed['advisory_mode'], relaxed['interval_minutes']),
                          ('1 2 3 4', 1, 'report', 360))
         for field, value in (('phases', '1 7'), ('phases', ''), ('jobs', 0), ('enabled', 'maybe'), ('interval_minutes', 'soon'),
-                            ('advisory_mode', 'other'), ('max_advisories_per_cycle', 11), ('submit_advisories', 1)):
+                            ('advisory_mode', 'other'), ('max_advisories_per_cycle', 11), ('submit_advisories', 1),
+                            ('advisory_min_severity', 'severe'), ('advisory_min_confidence', 'certain')):
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 normalize({field: value}, strict=True)
 

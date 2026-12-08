@@ -13,9 +13,12 @@ from pathlib import Path
 
 DEFAULTS = {'enabled': False, 'interval_minutes': 360, 'phases': '1 2 3 4', 'jobs': 1, 'run_on_start': True,
             'submit_advisories': False, 'advisory_mode': 'report', 'advisory_dry_run': True,
-            'max_advisories_per_cycle': 1}
+            'max_advisories_per_cycle': 1, 'advisory_min_severity': 'medium',
+            'advisory_min_confidence': 'high'}
 VALID_PHASES = frozenset('123456')
 VALID_MODES = frozenset({'report', 'advisory'})
+VALID_SEVERITIES = ('info', 'low', 'medium', 'high', 'critical')
+VALID_CONFIDENCES = ('low', 'medium', 'high', 'confirmed')
 BOOLEANS = {'1': True, 'true': True, 'yes': True, 'on': True, '0': False, 'false': False, 'no': False, 'off': False}
 
 
@@ -81,6 +84,14 @@ def normalize(data, strict=False):
     if mode not in VALID_MODES and strict:
         raise ValueError(f'advisory_mode must be one of {sorted(VALID_MODES)}')
     out['advisory_mode'] = mode if mode in VALID_MODES else DEFAULTS['advisory_mode']
+    for field, allowed in (('advisory_min_severity', VALID_SEVERITIES),
+                           ('advisory_min_confidence', VALID_CONFIDENCES)):
+        value = str(data.get(field, out[field])).strip().lower()
+        if value not in allowed:
+            if strict:
+                raise ValueError(f'{field} must be one of {list(allowed)}')
+            value = DEFAULTS[field]
+        out[field] = value
     return out
 
 

@@ -31,6 +31,7 @@ from target_visibility import atomic_text
 MAX_JOB = 64 * 1024
 WAITING_FOR_FORK = "The report needs to be accepted and have a separate temporary private fork."
 CHECK_SECONDS = 300
+CREDIT_SECONDS = 6 * 3600
 LOW_WATER = 200
 
 
@@ -91,6 +92,25 @@ def load_cursor(state: Path) -> dict[str, float]:
 
 def save_cursor(state: Path, cursor: dict[str, float]) -> None:
     atomic_text(cursor_path(state), json.dumps(cursor, indent=2, sort_keys=True) + "\n")
+
+
+def credit_path(state: Path) -> Path:
+    return state / "patch-credit.json"
+
+
+def load_credits(state: Path) -> dict[str, float]:
+    try:
+        data = json.loads(credit_path(state).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: value for key, value in data.items()
+            if isinstance(key, str) and isinstance(value, (int, float)) and value >= 0}
+
+
+def save_credits(state: Path, credits: dict[str, float]) -> None:
+    atomic_text(credit_path(state), json.dumps(credits, indent=2, sort_keys=True) + "\n")
 
 
 def saved_job(directory: Path) -> dict:
@@ -155,17 +175,36 @@ def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bo
                 return [{"status": "deferred", "reason": "github_rate_limit_low",
                          "remaining": remaining}]
         cursor = load_cursor(state)
-        changed = False
+        credits = load_credits(state)
+        changed = credits_changed = False
         results = []
+        items = candidates(data_root)
+        login = None
+        if token and not dry_run and any(
+                now - credits.get(f"{repo.casefold()}#{ghsa}", 0) >= CREDIT_SECONDS
+                for repo, ghsa in items):
+            try:
+                login = remediate.bot_login(token)
+            except (urllib.error.HTTPError, OSError, ValueError):
+                login = None
         try:
-            for repo, ghsa in candidates(data_root):
+            for repo, ghsa in items:
                 if sum(result["status"] in ("started", "would_start") for result in results) >= limit:
                     break
+                key = f"{repo.casefold()}#{ghsa}"
+                # Watching an advisory includes claiming its credit. Keep a
+                # slow retry so a rejected permission change is not hammered.
+                if token and login and now - credits.get(key, 0) >= CREDIT_SECONDS:
+                    try:
+                        remediate.claim_credit(token, repo, ghsa, login)
+                    except (urllib.error.HTTPError, OSError, ValueError):
+                        pass
+                    credits[key] = now
+                    credits_changed = True
                 directory = job_directory(state, repo, ghsa)
                 job = saved_job(directory)
                 if not should_start(job):
                     continue
-                key = f"{repo.casefold()}#{ghsa}"
                 waiting = job.get("status") == "needs_review" and job.get("step") == WAITING_FOR_FORK
                 if not waiting and now - cursor.get(key, 0) < CHECK_SECONDS:
                     continue
@@ -204,6 +243,8 @@ def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bo
         finally:
             if changed:
                 save_cursor(state, cursor)
+            if credits_changed:
+                save_credits(state, credits)
 
 
 def main() -> int:

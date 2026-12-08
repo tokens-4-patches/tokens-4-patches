@@ -96,6 +96,35 @@ class RemediationTest(unittest.TestCase):
         git.assert_called_once()
         propose.assert_called_once()
 
+    def test_claiming_credit_preserves_existing_credits_and_skips_duplicates(self):
+        calls = []
+
+        def fake_github(token, repo, endpoint, payload=None, method=None):
+            calls.append((endpoint, payload, method))
+            if payload is None:
+                return {"state": "draft", "credits": [{"login": "octocat", "type": "finder"}]}
+            return {}
+
+        with patch.object(remediate, "github", side_effect=fake_github):
+            self.assertTrue(remediate.claim_credit("token", self.repo, self.ghsa, "tokens-4-patches"))
+        self.assertEqual(calls[-1], (f"/security-advisories/{self.ghsa}", {"credits": [
+            {"login": "octocat", "type": "finder"},
+            {"login": "tokens-4-patches", "type": "reporter"}]}, "PATCH"))
+
+        calls.clear()
+
+        def already_credited(token, repo, endpoint, payload=None, method=None):
+            calls.append((endpoint, payload, method))
+            return {"state": "draft", "credits": [{"login": "Tokens-4-Patches", "type": "reporter"}]}
+
+        with patch.object(remediate, "github", side_effect=already_credited):
+            self.assertFalse(remediate.claim_credit("token", self.repo, self.ghsa, "tokens-4-patches"))
+        self.assertEqual(len(calls), 1)
+
+        calls.clear()
+        with patch.object(remediate, "github", return_value={"state": "closed", "credits": []}):
+            self.assertFalse(remediate.claim_credit("token", self.repo, self.ghsa, "tokens-4-patches"))
+
     def test_a_missing_key_names_the_provider_of_the_model(self):
         advisory = {"ghsa_id": self.ghsa, "state": "draft", "submission": {"accepted": True},
                     "private_fork": {"id": 42, "full_name": self.fork, "private": True}}

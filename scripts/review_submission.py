@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 import github_credential
 import github_rate
 import scan_config
+import schedule_config
 import security_route
 from remediate import GHSA, github, repository
 from repo_config import parse
@@ -24,6 +25,22 @@ class ReviewError(ValueError):
 
 
 RETRY_AFTER = timedelta(hours=6)
+SEVERITY_RANK = {'info': 0, 'low': 1, 'medium': 2, 'high': 3, 'critical': 4}
+CONFIDENCE_RANK = {'low': 0, 'medium': 1, 'high': 2, 'confirmed': 3}
+
+
+def meets_threshold(row, min_severity, min_confidence):
+    """Whether an automatic cycle should submit this finding.
+
+    Missing or unrecognised ratings stay below every threshold. A finding with
+    a low saved confidence is not promoted just because validation evidence
+    exists; the saved rating is the operator's stated sensitivity.
+    """
+    severity = str(row.get('severity') or '').strip().lower()
+    confidence = str(row.get('confidence') or '').strip().lower()
+    return (severity in SEVERITY_RANK and confidence in CONFIDENCE_RANK
+            and SEVERITY_RANK[severity] >= SEVERITY_RANK[min_severity]
+            and CONFIDENCE_RANK[confidence] >= CONFIDENCE_RANK[min_confidence])
 
 
 def prepare(root, conn, repo, fid, mode):
@@ -196,6 +213,13 @@ def automatic(root, db, mode, limit, dry_run=False):
         targets = scan_config.load(scan_config.default_path(root / 'config/repos.txt'))['targets']
     except (OSError, UnicodeError, ValueError) as exc:
         raise ReviewError('The target list or scan overrides could not be read; nothing was prepared.') from exc
+    settings = schedule_config.load(root / 'config/schedule.json')
+    # The global switch is enforced here as well as by the runner, so a direct
+    # call cannot turn a target override into a live submission. A dry run only
+    # writes previews, so it stays available while submission is disabled.
+    if not dry_run and not settings['submit_advisories']:
+        raise ReviewError('GitHub submission is disabled in the scanner settings.')
+    min_severity, min_confidence = settings['advisory_min_severity'], settings['advisory_min_confidence']
     excluded = {repo for repo, item in targets.items() if item.get('exclude_from_auto_submit')}
     with store(db) as conn:
         previous = ledger(conn, 'submissions')
@@ -207,6 +231,7 @@ def automatic(root, db, mode, limit, dry_run=False):
         repo, fid = row['repo'], row['id']
         key = f'{repo}#{fid}'
         if (repo not in pool or repo in excluded or not row['verified'] or attempts >= limit
+                or not meets_threshold(row, min_severity, min_confidence)
                 or pending_retry(previous.get(key, {}), now)):
             continue
         try:

@@ -132,6 +132,13 @@ export function StageCards({ profile, repo = null, busy, change }) {
                 <Select label="Maximum advisories per cycle" value={settings.max_advisories_per_cycle} disabled={busy} onChange={e => save('max_advisories_per_cycle', Number(e.target.value))}>
                   {Array.from({length:10}, (_, i) => <option key={i+1}>{i+1}</option>)}</Select>
               </HGrid>
+              <HGrid className="aligned-fields stage-field-grid" gap="space-12 space-24"
+                columns={{xs: 1, sm: "repeat(2, minmax(0, 20rem))"}}>
+                <Select label="Minimum severity" description="Automatic submission skips findings rated below this." value={settings.advisory_min_severity} disabled={busy} onChange={e => save('advisory_min_severity', e.target.value)}>
+                  <option value="info">Info</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></Select>
+                <Select label="Minimum confidence" description="Automatic submission skips findings rated below this." value={settings.advisory_min_confidence} disabled={busy} onChange={e => save('advisory_min_confidence', e.target.value)}>
+                  <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="confirmed">Confirmed</option></Select>
+              </HGrid>
               <Checkbox checked={settings.advisory_dry_run} disabled={busy}
                 description="Save what would be sent without creating a report or advisory on GitHub."
                 onChange={async e => {
