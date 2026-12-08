@@ -189,6 +189,7 @@ export function ModelPicker({value, onChange, label, description, className = ''
     el.setAttribute('multiple', '');
     el.setAttribute('allow-add-new', '');
     el.setAttribute('clearable', 'false');
+    el.setAttribute('filter', 'fuzzy');
     if (description) el.setAttribute('description', description);
     else el.removeAttribute('description');
     el.strings = {

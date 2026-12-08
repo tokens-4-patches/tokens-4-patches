@@ -48,6 +48,8 @@ export const defaultStrings = {
 
 let uniqueId = 0;
 
+import Fuse from 'fuse.js';
+
 export class WinnowCombobox extends HTMLElement {
   static formAssociated = true;
 
@@ -634,6 +636,23 @@ export class WinnowCombobox extends HTMLElement {
     if (!needle) return [...source];
 
     const mode = this.getAttribute('filter') ?? 'includes';
+
+    // Fuzzy search treats each word as a term that must match, so ``glm flash``
+    // finds ``GLM-5.3-Flash`` even though the punctuation breaks a substring
+    // search. Fuse is already a dependency and gives typo tolerance too.
+    if (mode === 'fuzzy') {
+      if (!this._fuse || this._fuseSource !== source) {
+        this._fuse = new Fuse(source, {
+          keys: ['label', 'keywords'],
+          threshold: 0.3,
+          ignoreLocation: true,
+          useExtendedSearch: true,
+        });
+        this._fuseSource = source;
+      }
+      return this._fuse.search(needle).map((result) => result.item);
+    }
+
     const words = mode === 'words' ? needle.split(' ') : null;
 
     return source.filter((option) => {
