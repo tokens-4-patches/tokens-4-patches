@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { BodyShort, Button, Checkbox, Heading, Select } from '@navikt/ds-react';
+import { BodyShort, Button, Checkbox, Heading, HGrid, Select } from '@navikt/ds-react';
+import { ArrowCirclepathReverseIcon } from '@navikt/aksel-icons';
 import { ModelPicker, modelChain } from './models';
 import { AutosaveStatus, useAutosave } from './autosave.jsx';
 import { useConfirmDialog } from './shared';
@@ -29,8 +30,10 @@ function PhaseModel({ phase, name, saved, inherited, save, control }) {
         <span className="stage-model-default" title={overridden ? chainText(value) : `default: ${chainText(inherited)}`}>
           {overridden ? `override: ${chainText(value)}` : `default: ${chainText(inherited)}`}
         </span>
-        {overridden && <Button type="button" size="small" variant="tertiary" onClick={() => setValue([])}>Use default</Button>}
-        <AutosaveStatus status={status}/>
+        <Button type="button" size="small" variant="tertiary" className={`stage-model-reset${overridden ? ' is-active' : ''}`}
+          icon={<ArrowCirclepathReverseIcon aria-hidden/>} tabIndex={overridden ? undefined : -1}
+          aria-hidden={overridden ? undefined : true} onClick={() => setValue([])}>Use default</Button>
+        <span className="stage-model-status"><AutosaveStatus status={status}/></span>
       </div>
     </div>
     <div className="stage-model-editor" hidden={!expanded}>
@@ -53,12 +56,13 @@ function Scanner({ profile, busy, save }) {
   return <section className="stage-card stack scanner-card">
     <Heading level="3" size="small">Scanner</Heading>
     <div><Button disabled={busy} onClick={toggle}>{run.enabled ? 'Pause scanner' : 'Enable scanner'}</Button></div>
-    <div className="scanner-controls">
+    <HGrid className="aligned-fields stage-field-grid" gap="space-12 space-24"
+      columns={{xs: 1, sm: "repeat(2, minmax(0, 20rem))"}}>
       <Select label="Cycle interval" value={run.interval_minutes} disabled={busy} onChange={e => save('interval_minutes', Number(e.target.value))}>
         {options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select>
       <Select label="Targets at once" description="How many targets a cycle scans in parallel." value={run.jobs || 1} disabled={busy} onChange={e => save('jobs', Number(e.target.value))}>
         {Array.from({length: 8}, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</Select>
-    </div>
+    </HGrid>
     <BodyShort size="small" role="status">{offline ? 'The scanner service is not running on this host. Start it with: systemctl --user start tokens-4-patches-scan.service'
       : run.enabled ? 'Scanner enabled. A cycle starts when the interval has elapsed, so enabling it can start one now.'
       : 'Scanner paused. Enable it to run automatic cycles.'}</BodyShort>
@@ -97,17 +101,20 @@ export function StageCards({ profile, repo = null, busy, change }) {
         <div className="stage-row">{control}</div>
         <div className="stage-settings stack">
           {repo ? <BodyShort size="small">{settings.submit_advisories ? (targetAllows ? 'Included in global submissions.' : 'Excluded for this target.') : 'Global submission is off.'} Mode and cycle limit come from global settings.</BodyShort>
-            : <><Select label="GitHub submission type" value={settings.advisory_mode} disabled={busy} onChange={e => save('advisory_mode', e.target.value)}>
-                <option value="report">Private report</option><option value="advisory">Draft security advisory</option></Select>
+            : <><HGrid className="aligned-fields stage-field-grid" gap="space-12 space-24"
+                columns={{xs: 1, sm: "repeat(2, minmax(0, 20rem))"}}>
+                <Select label="GitHub submission type" value={settings.advisory_mode} disabled={busy} onChange={e => save('advisory_mode', e.target.value)}>
+                  <option value="report">Private report</option><option value="advisory">Draft security advisory</option></Select>
+                <Select label="Maximum advisories per cycle" value={settings.max_advisories_per_cycle} disabled={busy} onChange={e => save('max_advisories_per_cycle', Number(e.target.value))}>
+                  {Array.from({length:10}, (_, i) => <option key={i+1}>{i+1}</option>)}</Select>
+              </HGrid>
               <Checkbox checked={settings.advisory_dry_run} disabled={busy}
                 description="Save what would be sent without creating a report or advisory on GitHub."
                 onChange={async e => {
                   if (e.target.checked || await confirm({title: 'Allow real GitHub submissions?',
                     description: 'An automatic cycle may create a private report or draft advisory without another preview.',
                     confirmLabel: 'Allow submissions', danger: true})) save('advisory_dry_run', e.target.checked);
-                }}>Preview only (dry run)</Checkbox>
-              <Select label="Maximum advisories per cycle" value={settings.max_advisories_per_cycle} disabled={busy} onChange={e => save('max_advisories_per_cycle', Number(e.target.value))}>
-                {Array.from({length:10}, (_, i) => <option key={i+1}>{i+1}</option>)}</Select></>}
+                }}>Preview only (dry run)</Checkbox></>}
         </div></section>;
     })}</div>
     {repo && <div><Button type="button" variant="secondary" disabled={busy} onClick={() => save('inherit_reporting', true)}>Match global phase selection and inclusion</Button></div>}

@@ -268,15 +268,24 @@ body { margin: 0; }
 .phase-list { display: grid; gap: var(--ax-space-12); }
 .phase-card { min-width: 0; }
 .stage-row { display: flex; align-items: center; gap: var(--ax-space-12); flex-wrap: wrap; min-width: 0; }
-.stage-model-summary { display: flex; align-items: center; justify-content: flex-end; gap: var(--ax-space-8); flex: 1 1 20rem; flex-wrap: wrap; min-width: 0; }
+.stage-model-summary { display: flex; align-items: center; justify-content: flex-end; gap: var(--ax-space-8); flex: 1 1 24rem; flex-wrap: wrap; min-width: 0; }
 .stage-model-default {
+  flex: 1 1 12rem;
   min-width: 0;
   overflow: hidden;
+  text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ax-text-neutral-subtle);
   font: .8125rem ui-monospace, monospace;
 }
+/* Reserve the reset and status slots so rows do not shift when one appears. */
+.stage-model-reset { flex: none; visibility: hidden; }
+.stage-model-reset.is-active { visibility: visible; }
+.stage-model-reset.aksel-button[data-variant="tertiary"] { color: var(--ax-text-accent); }
+.stage-model-reset.aksel-button[data-variant="tertiary"]:hover { color: var(--ax-text-accent); background: var(--ax-bg-accent-moderate-hoverA); }
+.stage-model-status { flex: none; min-width: 7rem; text-align: right; }
+.stage-model-status .autosave-status { white-space: nowrap; }
 .stage-model-editor,
 .stage-settings { margin-top: var(--ax-space-12); padding-top: var(--ax-space-12); border-top: 1px solid var(--ax-border-subtle); max-width: 55rem; min-width: 0; overflow-wrap: anywhere; }
 .stage-settings .aksel-form-field { max-width: 22rem; }
@@ -330,8 +339,12 @@ body { margin: 0; }
 .autosave-status.is-pending { color: var(--ax-text-warning); }
 .model-autosave { display: grid; gap: var(--ax-space-8); min-width: 0; }
 .scanner-card > .aksel-button { justify-self: start; }
-.scanner-controls { display: flex; flex-wrap: wrap; align-items: start; gap: var(--ax-space-12) var(--ax-space-24); }
-.scanner-controls > * { flex: 1 1 14rem; max-width: 20rem; }
+.stage-field-grid { max-width: 42rem; }
+/* Stretch each form field in a row and pin its input to the bottom, so a
+   shorter or missing description leaves whitespace above the input instead of
+   moving the input out of line with its neighbour. */
+.aligned-fields > .aksel-form-field { display: flex; flex-direction: column; }
+.aligned-fields > .aksel-form-field > .aksel-select__container { margin-top: auto; }
 .settings-toggle > summary { cursor: pointer; font-size: 1.25rem; font-weight: 600; padding-block: var(--ax-space-8); }
 .settings-toggle[open] > summary { margin-bottom: var(--ax-space-24); }
 .site-shell .navds-alert { margin-block: var(--ax-space-12); }
