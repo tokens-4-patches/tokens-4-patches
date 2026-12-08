@@ -156,21 +156,42 @@ class ProvidersTest(unittest.TestCase):
         self.assertEqual(saved['preview'], '••••' + secret[-4:])
         self.assertNotIn(secret, json.dumps(saved))
 
-    def test_subscription_billing_is_saved_and_cleared(self) -> None:
-        self.assertEqual(providers.billing(self.root), {})
-        providers.store_billing(self.root, GO, 10, 500_000_000)
-        self.assertEqual(providers.billing(self.root), {GO: {'monthly_price_usd': 10.0, 'monthly_tokens': 500_000_000}})
-        providers.store_billing(self.root, ZAI, 15.5, 1_000_000)
-        self.assertEqual(sorted(providers.billing(self.root)), [GO, ZAI])
-        providers.store_billing(self.root, GO, None, None)
-        self.assertEqual(sorted(providers.billing(self.root)), [ZAI])
-        for args in ((0, 0), (None, 1), (10, None), (10, -1), ('x', 1)):
+    def test_subscription_billing_uses_published_plans_and_saved_overrides(self) -> None:
+        billing = providers.billing(self.root)
+        self.assertEqual(sorted(billing), [GO, ZAI])
+        self.assertEqual((billing[GO]['plan'], billing[GO]['monthly_price_usd']), ('go', 10.0))
+        self.assertEqual((billing[ZAI]['plan'], billing[ZAI]['monthly_price_usd'],
+                          billing[ZAI]['weekly_credits']), ('lite', 18.0, 10_000))
+
+        providers.store_billing(self.root, GO, 'plus')
+        self.assertEqual((providers.billing(self.root)[GO]['plan'],
+                          providers.billing(self.root)[GO]['monthly_price_usd']), ('plus', 40.0))
+        providers.store_billing(self.root, ZAI, 'pro', 70.0)
+        billing = providers.billing(self.root)
+        self.assertEqual((billing[ZAI]['plan'], billing[ZAI]['monthly_price_usd']), ('pro', 70.0))
+
+        providers.store_billing(self.root, GO, None)
+        self.assertEqual(providers.billing(self.root)[GO]['plan'], 'go')
+        for args in ((None, 'nope'), ('bad',), ('go', 1_000_001)):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 providers.store_billing(self.root, GO, *args)
         with self.assertRaises(ValueError):
-            providers.store_billing(self.root, OPENROUTER, 10, 1_000_000)
+            providers.store_billing(self.root, OPENROUTER, 'go')
         with self.assertRaises(ValueError):
-            providers.store_billing(self.root, 'nope', 10, 1_000_000)
+            providers.store_billing(self.root, 'nope', 'go')
+
+    def test_the_zai_usage_api_supplies_the_plan_when_none_is_saved(self) -> None:
+        state = self.root / 'state'
+        state.mkdir(parents=True)
+        (state / 'zai-usage.json').write_text(json.dumps({
+            'source': 'live', 'plan': {'level': 'pro'}, 'limits': {},
+            'updated_at': 1, 'attempted_at': 1,
+        }))
+        billing = providers.billing(self.root)
+        self.assertEqual((billing[ZAI]['plan'], billing[ZAI]['monthly_price_usd'],
+                          billing[ZAI]['detected_plan']), ('pro', 80.0, 'pro'))
+        providers.store_billing(self.root, ZAI, 'lite')
+        self.assertEqual(providers.billing(self.root)[ZAI]['plan'], 'lite')
 
     def test_shell_exports_only_saved_keys_that_the_environment_lacks(self) -> None:
         secret = 'oc_sk_test_0123456789'

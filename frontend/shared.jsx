@@ -250,7 +250,7 @@ function UsageDialog({ close }) {
     <Dialog.Popup position="fullscreen" className="usage-dialog">
       <Dialog.Header>
         <Dialog.Title>Usage over time</Dialog.Title>
-        <Dialog.Description>Token use and estimated API-rate cost by model. Workspace and project names stay private.</Dialog.Description>
+        <Dialog.Description>Token use and estimated cost by model. Subscription plans allocate their monthly fee from recorded usage; OpenRouter uses its recorded cost. Workspace and project names stay private.</Dialog.Description>
       </Dialog.Header>
       <Dialog.Body className="usage-dialog-body">
         {error && <Alert variant="error">Usage could not be loaded: {error}</Alert>}
@@ -279,7 +279,7 @@ function UsageDialog({ close }) {
               </LineChart>
             </ResponsiveContainer>
           </div> : <BodyShort className="muted">No recorded usage yet.</BodyShort>}
-          <BodyShort size="small" className="muted">Z.AI Coding Plan usage is estimated from token counts at rough API list prices; OpenRouter uses its recorded cost.</BodyShort>
+          <BodyShort size="small" className="muted">Z.AI and OpenCode Go usage are estimated from each plan's published allowance and the recorded input, cache and output mix. OpenRouter uses its recorded cost.</BodyShort>
         </>}
       </Dialog.Body>
     </Dialog.Popup>

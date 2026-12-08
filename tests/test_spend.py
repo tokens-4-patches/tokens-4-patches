@@ -47,13 +47,12 @@ class SpendTest(unittest.TestCase):
 
     def test_subscription_usage_is_estimated_from_tokens(self):
         usage = spend.project_usage(self.db, self.workspaces)
-        # OpenRouter keeps its recorded cost. Z.AI's zero recorded cost is
-        # replaced by the rough API-rate estimate above. OpenCode Go has no
-        # default price, so it contributes tokens but no cost until billing is
-        # configured. Unknown providers are ignored.
-        self.assertAlmostEqual(usage['owner/project']['estimated_usd'], 0.502074)
+        # OpenRouter keeps its recorded cost. Z.AI's zero recorded cost falls
+        # back to list prices when no plan is supplied. OpenCode Go has no
+        # fallback without a plan, so it contributes tokens but no cost.
+        self.assertAlmostEqual(usage['owner/project']['estimated_usd'], 0.504404)
         self.assertEqual(usage['owner/project']['tokens'], 9000)
-        self.assertAlmostEqual(spend.project_spend(self.db, self.workspaces)['owner/project'], 0.502074)
+        self.assertAlmostEqual(spend.project_spend(self.db, self.workspaces)['owner/project'], 0.504404)
 
     def test_a_subscription_uses_its_configured_price_and_token_allowance(self):
         billing = {
@@ -69,10 +68,23 @@ class SpendTest(unittest.TestCase):
         # The token counts stay the stable metric even when the formula changes.
         self.assertEqual(history['totals']['tokens'], 9000)
 
+    def test_subscription_plans_allocate_their_fee_by_usage(self):
+        billing = {
+            'zai-coding-plan': {'plan': 'lite', 'monthly_price_usd': 18.0, 'weekly_credits': 10_000},
+            'opencode-go': {'plan': 'go', 'monthly_price_usd': 10.0},
+        }
+        usage = spend.project_usage(self.db, self.workspaces, billing)
+        # Z.AI: GLM-5.3-Flash credits = (1000*2.3 + 600*8 + 1400*0.56)/10000
+        # at half price (the sample is a Saturday), against 10,000 weekly
+        # credits and $18. Go: DeepSeek list value against the $100 allowance
+        # and $10 plan fee. Plus the OpenRouter recorded cost.
+        self.assertAlmostEqual(usage['owner/project']['estimated_usd'], 0.5002151646)
+        self.assertEqual(usage['owner/project']['tokens'], 9000)
+
     def test_usage_history_has_models_and_tokens_without_paths_or_messages(self):
         history = spend.usage_history({self.db: self.workspaces})
         self.assertEqual(history['totals']['tokens'], 9000)
-        self.assertAlmostEqual(history['totals']['estimated_usd'], 0.502074)
+        self.assertAlmostEqual(history['totals']['estimated_usd'], 0.504404)
         self.assertEqual([model['id'] for model in history['models']],
                          ['opencode-go/deepseek-v4.1-flash', 'openrouter/vendor/model',
                           'zai-coding-plan/glm-5.3-flash'])

@@ -31,6 +31,11 @@ def default_path(config_path: Path) -> Path:
     return Path(config_path).with_name(FILENAME)
 
 
+def scan_model_path(root: Path | str | None = None) -> Path:
+    """The shared default chain used by scanner phases and the patch worker."""
+    return providers.data_root(root) / "config" / FILENAME
+
+
 def patch_model_path(repo: str | None = None) -> Path:
     root = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'tokens-4-patches/patch-models'
     if repo is None:
@@ -39,9 +44,13 @@ def patch_model_path(repo: str | None = None) -> Path:
 
 
 def patch_models(repo: str, explicit: str | list[str] | None = None) -> list[str]:
-    """The ordered models for a patch job, from every saved source."""
-    sources = (explicit, load_chain(patch_model_path(repo)), load_chain(patch_model_path()),
-               os.environ.get('OPENROUTER_MODEL'), DEFAULT_MODEL)
+    """The ordered models for a patch job, from every saved source.
+
+    The dashboard's default model chain is shared by the scanner and the patch
+    worker; a target's patch override still wins over it.
+    """
+    sources = (explicit, load_chain(patch_model_path(repo)), load_chain(scan_model_path()),
+               load_chain(patch_model_path()), os.environ.get('OPENROUTER_MODEL'), DEFAULT_MODEL)
     for source in sources:
         values = normalize_chain(source)
         if values:

@@ -278,8 +278,8 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 elif self.path == '/api/provider-keys':
                     providers.store(data_root, body['provider'], body['key'])
                 elif self.path == '/api/provider-billing':
-                    providers.store_billing(data_root, body['provider'], body.get('monthly_price_usd'),
-                                            body.get('monthly_tokens'))
+                    providers.store_billing(data_root, body['provider'], body.get('plan'),
+                                            body.get('monthly_price_usd'), body.get('monthly_tokens'))
                 elif self.path == '/api/visibility':
                     set_public(config, body['repo'], body['public'])
                 else:
@@ -298,7 +298,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 if self.path == '/api/provider-keys':
                     return self.respond(400, b'Enter an API key of 8 to 512 characters without whitespace.', 'text/plain')
                 if self.path == '/api/provider-billing':
-                    return self.respond(400, b'Enter a monthly price and a monthly token allowance, or clear both.', 'text/plain')
+                    return self.respond(400, b'Choose a subscription plan for this entrypoint, or clear it.', 'text/plain')
                 return self.respond(409, b'Change rejected. Refresh the list and check the current state.', 'text/plain')
             except (OSError, sqlite3.Error):
                 if isinstance(body, dict) and self.path == '/api/targets' and body.get('action') == 'delete':

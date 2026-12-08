@@ -203,7 +203,31 @@ body { margin: 0; }
 .finding-stepper-scroll { overflow-x: auto; padding-bottom: var(--ax-space-4); }
 .finding-stepper-scroll .aksel-stepper { min-width: 46rem; }
 .finding-stepper .aksel-stepper__content { font-size: .875rem; }
-.finding-stepper .stepper-working { justify-content: center; }
+/* Put the running spinner on the step circle instead of beside the label. */
+.working-stepper .aksel-stepper__step[data-working="true"] .aksel-stepper__circle {
+  position: relative;
+  color: transparent;
+}
+.working-stepper .aksel-stepper__step[data-working="true"] .aksel-stepper__circle::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  inline-size: 1rem;
+  block-size: 1rem;
+  margin: -.5rem 0 0 -.5rem;
+  border: 2px solid var(--ax-text-neutral-subtle);
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: turn .9s linear infinite;
+}
+.working-stepper .aksel-stepper__step[data-working="true"][data-active="true"] .aksel-stepper__circle::after {
+  border-color: var(--ax-text-neutral-contrast);
+  border-inline-end-color: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .working-stepper .aksel-stepper__step[data-working="true"] .aksel-stepper__circle::after { animation: none; }
+}
 .finding-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ax-space-8); margin-top: var(--ax-space-4); padding-top: var(--ax-space-16); border-top: 1px solid var(--ax-border-subtle); }
 .finding-actions .submission-type { min-width: 13rem; max-width: 18rem; }
 .finding-actions-spacer { flex: 1 1 auto; }
@@ -235,12 +259,37 @@ body { margin: 0; }
 .phase-list { display: grid; gap: var(--ax-space-24); }
 .phase-card { min-width: 0; }
 .phase-card-settings { margin: var(--ax-space-8) 0 0 var(--ax-space-32); max-width: 55rem; min-width: 0; overflow-wrap: anywhere; }
-/* Model pickers: a Winnow multi-select, grouped by entrypoint. */
+/* Model pickers: a Winnow multi-select, grouped by entrypoint. Align the
+   control surface with Aksel's own inputs, then let selected chips use the
+   accent surface so they stand out from it instead of blending in. */
 .model-picker { display: grid; gap: var(--ax-space-8); min-width: 0; }
 .model-picker winnow-combobox { width: 100%; }
+.model-picker {
+  --wn-color-text: var(--ax-text-neutral);
+  --wn-color-text-muted: var(--ax-text-neutral-subtle);
+  --wn-color-surface: var(--ax-bg-input);
+  --wn-color-surface-sunken: var(--ax-bg-raised);
+  --wn-color-hover: var(--ax-bg-neutral-moderate);
+  --wn-color-border: var(--ax-border-default);
+  --wn-color-border-strong: var(--ax-border-strong);
+  --wn-color-divider: var(--ax-border-subtle);
+  --wn-color-focus: var(--ax-border-focus);
+}
+.model-picker .wn-control { background: var(--ax-bg-input); }
+.model-picker .wn-chip {
+  background: var(--ax-bg-accent-soft);
+  border-color: var(--ax-border-accent-subtle);
+  color: var(--ax-text-accent);
+  font-weight: 500;
+}
+.model-picker .wn-chip__remove:hover { background: var(--ax-bg-accent-moderate-hover); }
 .model-picker__description { max-width: 72ch; }
 .model-chain-order { font-family: ui-monospace, monospace; font-size: .8125rem; overflow-wrap: anywhere; color: var(--ax-text-neutral-subtle); }
-.model-catalog-status { margin: var(--ax-space-8) 0; max-width: 72ch; }
+.model-catalog-status { margin: var(--ax-space-8) 0; }
+.model-catalog-popover { display: grid; gap: var(--ax-space-8); max-width: 32rem; }
+.model-catalog-list { display: grid; gap: var(--ax-space-8); margin: 0; padding: 0; list-style: none; }
+.model-catalog-list li { display: grid; gap: var(--ax-space-2); }
+.model-catalog-list span { color: var(--ax-text-neutral-subtle); }
 .provider-keys-toggle { margin-block: var(--ax-space-8) var(--ax-space-32); }
 .provider-keys-toggle > summary { font-size: 1.125rem; }
 .provider-keys-intro { max-width: 72ch; margin: var(--ax-space-8) 0 var(--ax-space-16); }
@@ -260,7 +309,6 @@ body { margin: 0; }
 .model-autosave { display: grid; gap: var(--ax-space-8); min-width: 0; }
 .scanner-card > .aksel-button { justify-self: start; }
 .scanner-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--ax-space-12) var(--ax-space-24); max-width: 44rem; }
-.default-scan-model { margin-top: var(--ax-space-24); display: grid; gap: var(--ax-space-12); }
 .settings-toggle > summary { cursor: pointer; font-size: 1.25rem; font-weight: 600; padding-block: var(--ax-space-8); }
 .settings-toggle[open] > summary { margin-bottom: var(--ax-space-24); }
 .site-shell .navds-alert { margin-block: var(--ax-space-12); }

@@ -256,7 +256,9 @@ class PublicStatusTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
         self.assertEqual(usage["totals"]["tokens"], 3000)
-        self.assertAlmostEqual(usage["totals"]["estimated_usd"], 0.002074)
+        # The default Lite plan prices this GLM-5.3-Flash sample at half the
+        # published credit rate (the sample is a Saturday).
+        self.assertAlmostEqual(usage["totals"]["estimated_usd"], 0.0001637446)
         self.assertEqual([model["id"] for model in usage["models"]], ["zai-coding-plan/glm-5.3-flash"])
         rendered = json.dumps(usage)
         self.assertNotIn(str(self.work), rendered)

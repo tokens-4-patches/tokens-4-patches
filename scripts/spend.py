@@ -7,27 +7,68 @@ import math
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote
 
+import providers
+
 
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "state/opencode-v1/data/opencode/opencode.db"
 
-# Rough API list prices in USD per million tokens. Subscription providers such
-# as the Z.AI Coding Plan record zero cost, so their usage is estimated from
-# the token counts at these rates.
+# Z.AI's Coding Plan is metered in credits.  A message costs
+# (input * input + cached input * cached + output * output) / 10,000 for the
+# model's published multipliers.  Off-peak use is half price; peak is Monday to
+# Friday 14:00-18:00 Singapore time (UTC+8).
+ZAI_CREDIT_RATES = (
+    ("glm-5.4", (Decimal("4.6"), Decimal("1.1"), Decimal("16"))),
+    ("glm-5.3-flash", (Decimal("2.3"), Decimal("0.56"), Decimal("8"))),
+    ("glm-5.3", (Decimal("6.9"), Decimal("1.7"), Decimal("24"))),
+)
+
+# OpenCode Go prices each model at list token rates and gives the plan a
+# monthly dollar allowance per model.  A message allocates that share of the
+# plan fee: cost = list value * monthly price / allowance.
+GO_MODEL_RATES = (
+    {"prefix": "deepseek-v4.1-flash", "input": Decimal("0.15"), "output": Decimal("0.60"),
+     "cache_read": Decimal("0.003"), "cache_write": Decimal("0.15"),
+     "allowance": {"go": Decimal("100"), "plus": Decimal("200"), "teams": Decimal("105")},
+     "peak": True},
+    {"prefix": "deepseek-v4-pro", "input": Decimal("0.66"), "output": Decimal("1.98"),
+     "cache_read": Decimal("0.022"), "cache_write": Decimal("0.66"),
+     "allowance": {"go": Decimal("15"), "plus": Decimal("60"), "teams": Decimal("20")},
+     "peak": True},
+    {"prefix": "glm-5.4", "input": Decimal("1.40"), "output": Decimal("4.40"),
+     "cache_read": Decimal("0.26"), "cache_write": Decimal("1.40"),
+     "allowance": {"go": Decimal("15"), "plus": Decimal("60"), "teams": Decimal("20")}},
+    {"prefix": "glm-5.3-flash", "input": Decimal("0.15"), "output": Decimal("0.50"),
+     "cache_read": Decimal("0.03"), "cache_write": Decimal("0.15"),
+     "allowance": {"go": Decimal("60"), "plus": Decimal("180"), "teams": Decimal("65")}},
+    {"prefix": "glm-5.3", "input": Decimal("1.40"), "output": Decimal("4.40"),
+     "cache_read": Decimal("0.26"), "cache_write": Decimal("1.40"),
+     "allowance": {"go": Decimal("200"), "plus": Decimal("400"), "teams": Decimal("205")}},
+    {"prefix": "kimi-k3.1-pro", "input": Decimal("2.00"), "output": Decimal("10.00"),
+     "cache_read": Decimal("0.20"), "cache_write": Decimal("2.00"),
+     "allowance": {"go": Decimal("60"), "plus": Decimal("120"), "teams": Decimal("65")}},
+)
+
+# Fallback API list prices for a Z.AI model the credit table does not know.
 TOKEN_PRICES = {
     'zai-coding-plan': {
-        'input': Decimal('0.60'),
-        'output': Decimal('2.20'),
-        'cache_read': Decimal('0.11'),
-        'cache_write': Decimal('0.60'),
+        'input': Decimal('1.40'),
+        'output': Decimal('4.40'),
+        'cache_read': Decimal('0.26'),
+        'cache_write': Decimal('1.40'),
     },
 }
 HOUR = 3600
 DAY = 86400
 BILLED_PROVIDERS = frozenset(TOKEN_PRICES) | {'openrouter', 'opencode-go'}
+MILLION = Decimal(1_000_000)
+ZAI_CREDIT_DIVISOR = Decimal(10_000)
+# Twelve monthly fees for fifty-two weekly credit allowances.
+WEEKS_PER_MONTH = Decimal(52) / Decimal(12)
 
 
 def _count(value) -> int:
@@ -61,7 +102,84 @@ def _usage(data) -> dict[str, int]:
     return parts
 
 
+def _created_ms(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return int(value)
+
+
+def _zai_rates(model: str | None):
+    text = model or ''
+    for prefix, rates in ZAI_CREDIT_RATES:
+        if text == prefix or text.startswith(prefix + '-') or text.startswith(prefix + '/'):
+            return rates
+    return None
+
+
+def _zai_off_peak(created: int | None) -> Decimal:
+    if created is None:
+        return Decimal(1)
+    at = datetime.fromtimestamp(created / 1000, tz=timezone(timedelta(hours=8)))
+    peak = at.weekday() < 5 and 14 <= at.hour < 18
+    return Decimal(1) if peak else Decimal('0.5')
+
+
+def _go_peak(created: int | None) -> Decimal:
+    if created is None:
+        return Decimal(1)
+    at = datetime.fromtimestamp(created / 1000, tz=timezone.utc)
+    peak = at.weekday() < 5 and (1 <= at.hour < 4 or 6 <= at.hour < 10)
+    return Decimal(2) if peak else Decimal(1)
+
+
+def _zai_subscription_cost(usage: dict[str, int], plan, model, created) -> Decimal | None:
+    rates = _zai_rates(model)
+    if rates is None or not isinstance(plan, dict):
+        return None
+    price = _recorded(plan.get('monthly_price_usd'))
+    weekly = _recorded(plan.get('weekly_credits'))
+    if price is None or weekly is None or weekly <= 0:
+        return None
+    input_rate, cached_rate, output_rate = rates
+    credits = (
+        usage['input'] * input_rate
+        + (usage['cache_read'] + usage['cache_write']) * cached_rate
+        + (usage['output'] + usage['reasoning']) * output_rate
+    ) / ZAI_CREDIT_DIVISOR
+    return credits * _zai_off_peak(created) * price / (weekly * WEEKS_PER_MONTH)
+
+
+def _go_model_rate(model: str | None):
+    text = model or ''
+    for rate in sorted(GO_MODEL_RATES, key=lambda item: len(item['prefix']), reverse=True):
+        if text == rate['prefix'] or text.startswith(rate['prefix'] + '-') or text.startswith(rate['prefix'] + '/'):
+            return rate
+    return None
+
+
+def _go_subscription_cost(usage: dict[str, int], plan, model, created) -> Decimal | None:
+    rate = _go_model_rate(model)
+    if rate is None or not isinstance(plan, dict):
+        return None
+    price = _recorded(plan.get('monthly_price_usd'))
+    plan_id = plan.get('plan')
+    allowance = rate['allowance'].get(plan_id) if isinstance(plan_id, str) else None
+    if price is None or allowance is None or allowance <= 0:
+        return None
+    value = (
+        usage['input'] * rate['input']
+        + (usage['output'] + usage['reasoning']) * rate['output']
+        + (usage['cache_read'] + usage['cache_write']) * rate['cache_read']
+    ) / MILLION
+    if rate.get('peak'):
+        value *= _go_peak(created)
+    return value * price / allowance
+
+
 def _subscription_cost(provider: str, usage: dict[str, int], billing) -> Decimal | None:
+    """The old token-allowance fallback for a plan with no built-in rates."""
     plan = billing.get(provider) if isinstance(billing, dict) else None
     if not isinstance(plan, dict):
         return None
@@ -72,12 +190,23 @@ def _subscription_cost(provider: str, usage: dict[str, int], billing) -> Decimal
     return Decimal(usage['total']) * price / Decimal(tokens)
 
 
-def _cost(provider: str, recorded, usage: dict[str, int], billing=None) -> Decimal:
+def _cost(provider: str, recorded, usage: dict[str, int], billing=None,
+          model: str | None = None, created: int | None = None) -> Decimal:
     if provider == 'openrouter':
         return recorded if recorded is not None else Decimal(0)
-    subscription = _subscription_cost(provider, usage, billing)
-    if subscription is not None:
-        return subscription
+    plan = billing.get(provider) if isinstance(billing, dict) else None
+    if provider == 'zai-coding-plan':
+        subscription = _zai_subscription_cost(usage, plan, model, created)
+        if subscription is None:
+            subscription = _subscription_cost(provider, usage, billing)
+        if subscription is not None:
+            return subscription
+    elif provider == 'opencode-go':
+        subscription = _go_subscription_cost(usage, plan, model, created)
+        if subscription is None:
+            subscription = _subscription_cost(provider, usage, billing)
+        if subscription is not None:
+            return subscription
     if recorded is not None and recorded > 0:
         return recorded
     prices = TOKEN_PRICES.get(provider)
@@ -89,7 +218,7 @@ def _cost(provider: str, recorded, usage: dict[str, int], billing=None) -> Decim
         + usage['reasoning'] * prices['output']
         + usage['cache_read'] * prices['cache_read']
         + usage['cache_write'] * prices['cache_write']
-    ) / Decimal(1_000_000)
+    ) / MILLION
     return amount
 
 
@@ -121,7 +250,10 @@ def _rows(db: Path, workspaces: dict[str, str]):
 def _message(data, provider: str, billing=None):
     usage = _usage(data)
     recorded = _recorded(data.get('cost'))
-    cost = _cost(provider, recorded, usage, billing)
+    model = data.get('modelID') if isinstance(data, dict) else None
+    when = data.get('time') if isinstance(data, dict) else None
+    created = _created_ms(when.get('created')) if isinstance(when, dict) else None
+    cost = _cost(provider, recorded, usage, billing, model, created)
     if usage['total'] == 0 and cost == 0:
         return None
     return usage, cost

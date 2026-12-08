@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { BodyShort, Button, Heading, TextField } from '@navikt/ds-react';
+import { BodyShort, Button, Heading, Popover, Select, TextField } from '@navikt/ds-react';
 import { Timestamp } from './shared';
 import { AutosaveStatus, useAutosave } from './autosave.jsx';
 import './winnow-combobox.css';
@@ -15,6 +15,20 @@ export const entrypoints = [
 ];
 // Compatibility for older imports.
 export const providers = entrypoints;
+// Published plans for the automatic subscription estimate. The backend owns
+// the prices; these labels only make the picker readable.
+export const billingPlans = {
+  'zai-coding-plan': [
+    {value: 'lite', label: 'Lite · $18/month'},
+    {value: 'pro', label: 'Pro · $80/month'},
+    {value: 'max', label: 'Max · $168/month'},
+  ],
+  'opencode-go': [
+    {value: 'go', label: 'Go · $10/month'},
+    {value: 'plus', label: 'Go Plus · $40/month'},
+    {value: 'teams', label: 'Go Teams · $20/member/month'},
+  ],
+};
 const DEFAULT_ENTRYPOINT = entrypoints[0].id;
 const POLL_MS = 5000;
 // Give up polling a list that stays empty without the cache changing.
@@ -99,17 +113,44 @@ function buildOptions(entries) {
 
 export function ModelCatalogStatus() {
   const {catalog, error} = useModelCatalog();
-  const parts = entrypoints.flatMap(entrypoint => {
+  const button = useRef(null);
+  const [open, setOpen] = useState(false);
+  const rows = entrypoints.flatMap(entrypoint => {
     const entry = catalog.providers?.[entrypoint.id];
     if (!entry) return [];
-    if (entry.models.length) return [<span key={entrypoint.id}>{entrypoint.label}: {entry.models.length.toLocaleString()} models, updated <Timestamp value={entry.fetched_at}/>{entry.error ? ' (refresh failed; retrying automatically)' : ''}</span>];
-    if (entry.waiting_for_key) return [<span key={entrypoint.id}>{entrypoint.label}: waiting for an API key</span>];
-    if (entry.error) return [<span key={entrypoint.id}>{entrypoint.label}: {entry.error} You can still type an entrypoint/model ID.</span>];
-    return [<span key={entrypoint.id}>{entrypoint.label}: waiting for the scanner service to load its models</span>];
+    if (entry.models.length) return [{
+      id: entrypoint.id, label: entrypoint.label, count: entry.models.length,
+      text: `${entry.models.length.toLocaleString()} models`,
+      detail: entry.error ? 'refresh failed; retrying automatically' : <Timestamp value={entry.fetched_at}/>,
+    }];
+    if (entry.waiting_for_key) return [{id: entrypoint.id, label: entrypoint.label, text: 'Waiting for an API key'}];
+    if (entry.error) return [{id: entrypoint.id, label: entrypoint.label, text: entry.error}];
+    return [{id: entrypoint.id, label: entrypoint.label, text: 'Waiting for the scanner service to load models'}];
   });
-  const text = error ? `Model lists are unavailable: ${error} You can still type an entrypoint/model ID.`
-    : parts.length ? <>The scanner service refreshes these lists about once a day. {parts.map((part, index) => <React.Fragment key={index}>{index ? ' · ' : ''}{part}</React.Fragment>)}</> : 'No model lists yet. The scanner service loads them when it runs; you can still type an entrypoint/model ID.';
-  return <BodyShort size="small" className="muted model-catalog-status" role="status">{text}</BodyShort>;
+  const total = rows.reduce((sum, row) => sum + (row.count || 0), 0);
+  const summary = error ? 'Model lists · unavailable'
+    : total ? `Model lists · ${total.toLocaleString()} models`
+    : rows.length ? 'Model lists · loading' : 'Model lists';
+  return <>
+    <div className="model-catalog-status">
+      <Button ref={button} type="button" variant="tertiary" size="small" aria-expanded={open}
+        onClick={() => setOpen(value => !value)}>{summary}</Button>
+    </div>
+    <Popover open={open} onClose={() => setOpen(false)} anchorEl={button.current} placement="bottom-start">
+      <Popover.Content className="model-catalog-popover">
+        {error && <BodyShort size="small" role="alert">Model lists are unavailable: {error} You can still type an entrypoint/model ID.</BodyShort>}
+        {!error && (rows.length ? <>
+          <ul className="model-catalog-list">
+            {rows.map(row => <li key={row.id}>
+              <strong>{row.label}</strong>
+              <span>{row.text}{row.detail ? <> · {row.detail}</> : null}</span>
+            </li>)}
+          </ul>
+          <BodyShort size="small" className="muted">The scanner service refreshes these lists about once a day.</BodyShort>
+        </> : <BodyShort size="small">No model lists yet. The scanner service loads them when it runs; you can still type an entrypoint/model ID.</BodyShort>)}
+      </Popover.Content>
+    </Popover>
+  </>;
 }
 
 function createdOption(text) {
@@ -216,39 +257,34 @@ function KeyForm({ entrypoint, saved, change }) {
 }
 
 function BillingForm({entrypoint, plan = {}, change}) {
-  const [price, setPrice] = useState(String(plan.monthly_price_usd ?? ''));
-  const [tokens, setTokens] = useState(String(plan.monthly_tokens ?? ''));
-  useEffect(() => {
-    setPrice(String(plan.monthly_price_usd ?? ''));
-    setTokens(String(plan.monthly_tokens ?? ''));
-  }, [plan.monthly_price_usd, plan.monthly_tokens]);
-  const current = {price, tokens};
-  const saved = {
-    price: String(plan.monthly_price_usd ?? ''),
-    tokens: String(plan.monthly_tokens ?? ''),
-  };
-  const valid = value => (value.price === '' && value.tokens === '')
-    || (value.price !== '' && value.tokens !== ''
-      && Number.isFinite(Number(value.price)) && Number(value.price) >= 0
-      && Number.isInteger(Number(value.tokens)) && Number(value.tokens) > 0);
-  const status = useAutosave(current, saved, value => change('/api/provider-billing', {
+  const options = billingPlans[entrypoint.id] || [];
+  const saved = plan.plan || options[0]?.value || '';
+  const [value, setValue] = useState(saved);
+  useEffect(() => setValue(saved), [saved]);
+  const status = useAutosave(value, saved, next => change('/api/provider-billing', {
     provider: entrypoint.id,
-    monthly_price_usd: value.price === '' ? null : Number(value.price),
-    monthly_tokens: value.tokens === '' ? null : Number(value.tokens),
-  }, null), {shouldSave: valid});
+    plan: next,
+  }, null), {shouldSave: next => options.some(option => option.value === next)});
+  const selected = options.find(option => option.value === value);
+  const detected = plan.detected_plan && plan.detected_plan !== saved
+    ? options.find(option => option.value === plan.detected_plan) : null;
   return <div className="provider-key-field">
     <div className="autosave-heading">
-      <Heading level="4" size="xsmall">Cost estimate</Heading>
+      <Heading level="4" size="xsmall">Subscription estimate</Heading>
       <AutosaveStatus status={status}/>
     </div>
-    <div className="provider-billing-fields">
-      <TextField type="number" min="0" step="0.01" inputMode="decimal"
-        label="Monthly price (USD)" value={price} onChange={event => setPrice(event.target.value)}/>
-      <TextField type="number" min="1" step="1" inputMode="numeric"
-        label="Monthly token allowance" description="Used for subscription cost per token."
-        value={tokens} onChange={event => setTokens(event.target.value)}/>
-    </div>
-    {!valid(current) && (price || tokens) && <BodyShort size="small">Enter both values, or clear both to remove the estimate.</BodyShort>}
+    <Select label="Plan" value={value} onChange={event => setValue(event.target.value)}
+      description={`About $${Number(plan.monthly_price_usd || 0).toFixed(2)}/month. Cost per token follows this plan's published allowance and the recorded input, cache and output mix.`}>
+      {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+    </Select>
+    {detected && <BodyShort size="small" className="muted">
+      The provider API reports {detected.label}. Saving a plan here keeps your choice until you change it.
+    </BodyShort>}
+    {selected && <BodyShort size="small" className="muted">
+      {entrypoint.id === 'zai-coding-plan'
+        ? 'Z.AI meters credits from input, cached input and output tokens; off-peak use costs half.'
+        : 'OpenCode Go meters the model\'s list-price usage against the plan allowance.'}
+    </BodyShort>}
   </div>;
 }
 

@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ActionMenu, Accordion, Alert, BodyShort, Button, Dialog, Heading, Link, Pagination, ProgressBar, Select, Stepper, Switch, TextField } from '@navikt/ds-react';
+import { ActionMenu, Accordion, Alert, BodyShort, Button, Dialog, Heading, Link, Pagination, ProgressBar, Select, Switch, TextField } from '@navikt/ds-react';
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
 import { ExternalLink, MarkdownText, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
 import { StageCards, stageNames } from './stages';
 import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ProviderKeys, modelChain } from './models';
 import { AutosaveStatus, useAutosave } from './autosave.jsx';
+import { WorkingStepper } from './stepper.jsx';
 import { sortFromParam, sortParam, useListQuery } from './query';
 
 const findingsPage = location.pathname !== '/';
@@ -223,16 +224,13 @@ function FindingProgress({ item }) {
   const running = item.state === 'Pending' || item.review === 'in_flight';
   return <section className="finding-stepper">
     <div className="finding-stepper-scroll">
-      <Stepper aria-label="Scan and submission phases" orientation="horizontal" activeStep={active}>
+      <WorkingStepper aria-label="Scan and submission phases" orientation="horizontal" activeStep={active}>
         {stageNames.map((name, index) => {
           const current = index + 1 === active;
-          return <Stepper.Step key={name} interactive={false} completed={completed.has(index + 1)}>
-            {current && running
-              ? <span className="working stepper-working"><span className="spinner" aria-hidden="true"/>{name}</span>
-              : name}
-          </Stepper.Step>;
+          return <WorkingStepper.Step key={name} interactive={false} completed={completed.has(index + 1)}
+            working={current && running}>{name}</WorkingStepper.Step>;
         })}
-      </Stepper>
+      </WorkingStepper>
     </div>
     <BodyShort size="small" className="muted">{findingProgressNote(item)}</BodyShort>
   </section>;
@@ -261,11 +259,11 @@ function ModelForm({ repo = null, saved, change, inherited, endpoint = '/api/pat
   const initial = modelChain(saved);
   const [value, setValue] = useState(initial);
   useEffect(() => {setValue(modelChain(saved));}, [repo, JSON.stringify(saved)]);
-  label = label || (repo ? 'Project patch model' : 'Default patch model');
+  label = label || (repo ? 'Project patch model' : 'Default models');
   const status = useAutosave(value, initial, models => change(endpoint, {repo, models}, null));
   return <div className="model-autosave">
     <ModelPicker label={label} value={value} onChange={setValue}
-      description={description || (repo ? `Leave blank to inherit ${inherited || 'the worker default'}.` : 'Leave blank to use the worker environment or its built-in default.')}/>
+      description={description || (repo ? `Leave blank to inherit ${inherited || 'the default models'}.` : 'Leave blank to use the built-in default.')}/>
     <AutosaveStatus status={status}/>
   </div>;
 }
@@ -392,23 +390,23 @@ function RunDetails({ row, queued, busy, change, close }) {
         {queued && !run && <BodyShort><span className="working"><span className="spinner" aria-hidden="true"/>Waiting in the scanner queue</span></BodyShort>}
         {run?.started_at && <BodyShort size="small" className="muted">Started <Timestamp value={run.started_at}/></BodyShort>}
         {run && stages.length > 0 ? <>
-          <Stepper aria-label="Scan stages" orientation="vertical" activeStep={activeStep}>
+          <WorkingStepper aria-label="Scan stages" orientation="vertical" activeStep={activeStep}>
             {stages.map(stage => {
               const running = stage.state === 'running' && run.running;
               const interrupted = stage.state === 'running' && !run.running;
               const failed = stage.state === 'failed';
-              return <Stepper.Step key={stage.key || 'prepare'} interactive={false} completed={stage.state === 'done'}>
+              return <WorkingStepper.Step key={stage.key || 'prepare'} interactive={false} completed={stage.state === 'done'}
+                working={running}>
                 <span className={`run-stage${failed ? ' is-failed' : ''}${interrupted ? ' is-interrupted' : ''}`}>
                   <span className="run-stage-name">{stage.name}</span>
                   <small className="run-stage-meta">
-                    {running && <span className="spinner" aria-hidden="true"/>}
                     <span>{running ? 'Running' : failed ? 'Failed' : interrupted ? 'Interrupted' : 'Completed'}</span>
                     {!running && !interrupted && stage.ts && <> · <Timestamp value={stage.ts}/></>}
                   </small>
                 </span>
-              </Stepper.Step>;
+              </WorkingStepper.Step>;
             })}
-          </Stepper>
+          </WorkingStepper>
         </> : <BodyShort>No scan stage has been recorded for this target yet. Start it with Run now, or wait for the scanner.</BodyShort>}
       </div></Dialog.Body>
       {run?.state === 'interrupted' && <Dialog.Footer>
@@ -728,17 +726,16 @@ function Desk() {
         <Accordion.Item>
           <Accordion.Header>Settings</Accordion.Header>
           <Accordion.Content>
-            <BodyShort className="muted settings-summary">Entrypoint keys, scanner stages, models, patch settings and GitHub access. Set once and leave.</BodyShort>
+            <BodyShort className="muted settings-summary">Default models, entrypoint keys, scanner stages and GitHub access. Set once and leave.</BodyShort>
+            {data.stages && <Panel title="Default models"><ModelCatalogStatus/>
+              <ModelForm saved={data.stages.base_saved_models || data.stages.base_saved} change={refresh} endpoint="/api/scan-model" label="Default models"
+                description={`Tried in order for every scan phase without its own models and for the patch worker unless a target saves a patch model. Leave blank to use the built-in default: ${data.stages.base_default}.`}/></Panel>}
             <details className="settings-toggle provider-keys-toggle">
               <summary>Entrypoint keys</summary>
               <BodyShort className="muted provider-keys-intro">OpenRouter, the Z.AI Coding Plan and OpenCode Go. A key from the environment or <code>.env</code> wins; keys saved here live in the app database and are only read by the scanner and patch worker.</BodyShort>
               <ProviderKeys items={data.providers} billing={data.provider_billing} change={refresh}/>
             </details>
-            <Panel title="Scanner stages"><ModelCatalogStatus/><StageCards profile={data.stages} busy={busy} change={refresh}/>
-              {data.stages && <div className="default-scan-model"><Heading level="3" size="small">Default scan models</Heading>
-                <ModelForm saved={data.stages.base_saved_models || data.stages.base_saved} change={refresh} endpoint="/api/scan-model" label="Default scan models"
-                  description={`Tried in order for every phase that does not save models of its own. Leave blank to use the built-in default: ${data.stages.base_default}.`}/></div>}</Panel>
-            <Panel title="Patch settings"><ModelCatalogStatus/><ModelForm saved={data.default_model} change={refresh}/></Panel>
+            <Panel title="Scanner stages"><StageCards profile={data.stages} busy={busy} change={refresh}/></Panel>
             <GithubSettings saved={data.github_token_saved} preview={data.github_token_preview} change={refresh} busy={busy}/>
           </Accordion.Content>
         </Accordion.Item>

@@ -23,6 +23,7 @@ from model_config import (  # noqa: E402
     patch_model,
     patch_model_path,
     save,
+    scan_model_path,
 )
 
 DEFAULT = "openrouter/deepseek/deepseek-v4.1-flash-1017"
@@ -106,9 +107,12 @@ class ModelConfigTest(unittest.TestCase):
         self.assertFalse(saved["configured"])
 
     def test_patch_models_are_qualified_from_every_source(self) -> None:
-        # --model, then the project override, then the dashboard default, then
-        # OPENROUTER_MODEL, then the built-in model.
-        with patch.dict("os.environ", {"XDG_CONFIG_HOME": self.tmp.name, "OPENROUTER_MODEL": ""}):
+        # --model, then the project override, then the shared dashboard default,
+        # then the older patch-only default, then OPENROUTER_MODEL, then the
+        # built-in model.
+        env = {"XDG_CONFIG_HOME": self.tmp.name, "OPENROUTER_MODEL": "",
+               "T4P_DATA_ROOT": str(Path(self.tmp.name) / "data"), "T4P_STATE_DIR": ""}
+        with patch.dict("os.environ", env):
             self.assertEqual(patch_model("acme/web", None), DEFAULT)   # the built-in default
             self.assertEqual(patch_model("acme/web", "vendor/cli"), "openrouter/vendor/cli")
             self.assertEqual(patch_model("acme/web", "zai-coding-plan/glm-5.4"), "zai-coding-plan/glm-5.4")
@@ -119,10 +123,16 @@ class ModelConfigTest(unittest.TestCase):
             default = patch_model_path()
             default.parent.mkdir(parents=True, exist_ok=True)
             default.write_text("openrouter/auto\n")
-            self.assertEqual(patch_model("other/repo", None), "openrouter/openrouter/auto")   # the dashboard default
+            self.assertEqual(patch_model("other/repo", None), "openrouter/openrouter/auto")   # the old patch default
             self.assertEqual(patch_model("acme/web", None), "zai-coding-plan/glm-5.4")        # the project override
+            shared = scan_model_path()
+            shared.parent.mkdir(parents=True, exist_ok=True)
+            shared.write_text("zai-coding-plan/glm-5.4\n")
+            self.assertEqual(patch_model("other/repo", None), "zai-coding-plan/glm-5.4")      # the shared default wins
+            self.assertEqual(patch_model("acme/web", None), "zai-coding-plan/glm-5.4")        # still the project override
             with patch.dict("os.environ", {"OPENROUTER_MODEL": "vendor/env"}):
-                self.assertEqual(patch_model("other/repo", None), "openrouter/openrouter/auto")   # a saved default comes first
+                self.assertEqual(patch_model("other/repo", None), "zai-coding-plan/glm-5.4")   # a saved default comes first
+            shared.unlink()
             default.unlink()
             for value in ("vendor/env", "openrouter/vendor/env"):
                 with self.subTest(OPENROUTER_MODEL=value), patch.dict("os.environ", {"OPENROUTER_MODEL": value}):
@@ -150,7 +160,9 @@ class ModelConfigTest(unittest.TestCase):
         self.assertEqual(load_chain(self.path), ["openrouter/vendor/legacy"])
 
     def test_patch_model_chain_uses_the_first_model_until_patch_workers_fall_back(self) -> None:
-        with patch.dict("os.environ", {"XDG_CONFIG_HOME": self.tmp.name, "OPENROUTER_MODEL": ""}):
+        with patch.dict("os.environ", {"XDG_CONFIG_HOME": self.tmp.name, "OPENROUTER_MODEL": "",
+                                       "T4P_DATA_ROOT": str(Path(self.tmp.name) / "data"),
+                                       "T4P_STATE_DIR": ""}):
             default = patch_model_path()
             default.parent.mkdir(parents=True, exist_ok=True)
             default.write_text("vendor/one\nzai-coding-plan/glm-5.4\n")

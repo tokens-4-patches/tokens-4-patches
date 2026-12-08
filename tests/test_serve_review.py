@@ -189,7 +189,8 @@ class FindingsReviewTest(unittest.TestCase):
 
     def test_private_desk_indexes_findings_and_persists_only_authorized_changes(self):
         root = self.db.parent
-        self.enterContext(patch.dict('os.environ', XDG_CONFIG_HOME=str(root), GITHUB_TOKEN='fixture-environment'))
+        self.enterContext(patch.dict('os.environ', XDG_CONFIG_HOME=str(root), GITHUB_TOKEN='fixture-environment',
+                                     T4P_DATA_ROOT=str(root), T4P_STATE_DIR=''))
         work = root / 'runs/project'
         directory = work / 'itemdb/findings/PENDING'
         directory.mkdir(parents=True)
@@ -353,6 +354,10 @@ class FindingsReviewTest(unittest.TestCase):
 
     def test_default_scan_model_and_model_lists_are_saved_and_read_without_network(self):
         root = self.db.parent
+        self.enterContext(patch.dict('os.environ', {
+            'XDG_CONFIG_HOME': str(root), 'T4P_DATA_ROOT': str(root), 'T4P_STATE_DIR': '',
+            'OPENROUTER_API_KEY': '', 'ZAI_API_KEY': '', 'ZHIPU_API_KEY': '', 'OPENCODE_API_KEY': '',
+        }))
         (root / 'config').mkdir()
         (root / 'config/repos.txt').write_text('owner/project\n')
         headers = self.start_admin(root)
@@ -366,12 +371,14 @@ class FindingsReviewTest(unittest.TestCase):
         def stages():
             return inventory()['stages']
 
-        # The default scan model is saved for the scanner, not for the patch worker.
+        # The default model chain is shared by the scanner and the patch worker.
         self.assertEqual(post('/api/scan-model', model='openrouter/vendor/scan'), 200)
         self.assertEqual((root / 'config/model.txt').read_text(), 'openrouter/vendor/scan\n')
         self.assertEqual((stages()['base'], stages()['base_saved']), ('openrouter/vendor/scan',) * 2)
         self.assertEqual(post('/api/scan-model', model='zai-coding-plan/glm-5.4'), 200)
         self.assertEqual(stages()['base'], 'zai-coding-plan/glm-5.4')
+        # The same chain is the patch worker's inherited default.
+        self.assertEqual(inventory()['default_model'], 'zai-coding-plan/glm-5.4')
         for body in ({'model': 'bad model'}, {'model': 'just-a-model'}, {'model': 4}, {'model': None}, {}):
             with self.subTest(body=body):
                 self.assertEqual(post('/api/scan-model', **body), 400)
@@ -389,13 +396,15 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(post('/api/provider-keys', provider='opencode-go', key='bad key with spaces'), 400)
         self.assertEqual(post('/api/provider-keys', provider='opencode-go', key=None), 200)
         self.assertEqual({item['id']: item['source'] for item in inventory()['providers']}['opencode-go'], 'missing')
-        self.assertEqual(post('/api/provider-billing', provider='opencode-go', monthly_price_usd=10,
-                              monthly_tokens=500_000_000), 200)
-        self.assertEqual(inventory()['provider_billing'],
-                         {'opencode-go': {'monthly_price_usd': 10.0, 'monthly_tokens': 500_000_000}})
-        self.assertEqual(post('/api/provider-billing', provider='opencode-go', monthly_price_usd=None,
-                              monthly_tokens=None), 200)
-        self.assertEqual(inventory()['provider_billing'], {})
+        self.assertEqual(post('/api/provider-billing', provider='opencode-go', plan='plus'), 200)
+        billing = inventory()['provider_billing']
+        self.assertEqual((billing['opencode-go']['plan'], billing['opencode-go']['monthly_price_usd']),
+                         ('plus', 40.0))
+        self.assertEqual(post('/api/provider-billing', provider='opencode-go', plan=None), 200)
+        billing = inventory()['provider_billing']
+        self.assertEqual((billing['opencode-go']['plan'], billing['opencode-go']['monthly_price_usd']),
+                         ('go', 10.0))
+        self.assertEqual(billing['zai-coding-plan']['plan'], 'lite')
         # This service holds no provider key, so it only reads the list the scanner saved.
         self.assertEqual(self.request(route='/api/models')[0], 401)
         self.assertEqual(json.loads(self.request(route='/api/models', headers=headers)[2]), {'providers': {}})

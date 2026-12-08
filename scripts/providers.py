@@ -103,6 +103,23 @@ def provider_of(model: str) -> str:
 CREDENTIALS_TABLE = "provider_credentials"
 BILLING_TABLE = "entrypoint_billing"
 
+# Published subscription plans used for automatic cost estimates.  Prices are
+# monthly USD; Z.AI credits are the published weekly allowance.  Keep this in
+# sync with the docs linked from README.md when a vendor changes a plan.
+PLANS: dict[str, dict[str, dict]] = {
+    "zai-coding-plan": {
+        "lite": {"label": "Lite", "monthly_price_usd": 18.0, "weekly_credits": 10_000},
+        "pro": {"label": "Pro", "monthly_price_usd": 80.0, "weekly_credits": 60_000},
+        "max": {"label": "Max", "monthly_price_usd": 168.0, "weekly_credits": 140_000},
+    },
+    "opencode-go": {
+        "go": {"label": "Go", "monthly_price_usd": 10.0},
+        "plus": {"label": "Go Plus", "monthly_price_usd": 40.0},
+        "teams": {"label": "Go Teams", "monthly_price_usd": 20.0},
+    },
+}
+DEFAULT_PLANS = {"zai-coding-plan": "lite", "opencode-go": "go"}
+
 
 def config_dir() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "tokens-4-patches"
@@ -141,11 +158,15 @@ def _connect(root: Path | str | None, *, create: bool) -> sqlite3.Connection | N
         db.execute(f"""
             CREATE TABLE IF NOT EXISTS {BILLING_TABLE} (
                 provider_id TEXT PRIMARY KEY,
+                plan_id TEXT,
                 monthly_price_usd REAL,
                 monthly_tokens INTEGER,
                 updated_at TEXT NOT NULL
             )
         """)
+        columns = {row[1] for row in db.execute(f"PRAGMA table_info({BILLING_TABLE})")}
+        if "plan_id" not in columns:
+            db.execute(f"ALTER TABLE {BILLING_TABLE} ADD COLUMN plan_id TEXT")
         db.commit()
     return db
 
@@ -286,40 +307,87 @@ def store(root: Path | str | None, provider_id: str, secret) -> None:
         db.close()
 
 
-def billing(root: Path | str | None = None) -> dict[str, dict]:
-    """Rough subscription cost inputs per entrypoint, for spend estimates."""
-    db = _connect(root, create=False)
-    if db is None:
-        return {}
+def detected_plan(provider_id: str, root: Path | str | None = None) -> str | None:
+    """The plan a provider's own usage API reports, when it reports one."""
+    if provider_id != "zai-coding-plan":
+        return None
     try:
-        rows = db.execute(
-            f"SELECT provider_id, monthly_price_usd, monthly_tokens FROM {BILLING_TABLE}"
-        ).fetchall()
-    except sqlite3.Error:
-        return {}
-    finally:
-        db.close()
+        import zai_usage
+        level = zai_usage.read_snapshot(root)["plan"].get("level")
+    except (OSError, ValueError):
+        return None
+    return level.strip().lower() if isinstance(level, str) and level.strip() else None
+
+
+def billing(root: Path | str | None = None) -> dict[str, dict]:
+    """The effective subscription plan per entrypoint for spend estimates.
+
+    A saved plan wins; otherwise the provider's usage API and then the
+    entrypoint's default plan apply.  A saved monthly price is a discount or
+    billing-currency override on top of the published plan.
+    """
+    db = _connect(root, create=False)
+    rows = []
+    if db is not None:
+        try:
+            rows = db.execute(
+                f"SELECT provider_id, plan_id, monthly_price_usd, monthly_tokens FROM {BILLING_TABLE}"
+            ).fetchall()
+        except sqlite3.Error:
+            try:
+                rows = [(*row[:1], None, *row[1:])
+                        for row in db.execute(
+                            f"SELECT provider_id, monthly_price_usd, monthly_tokens FROM {BILLING_TABLE}"
+                        ).fetchall()]
+            except sqlite3.Error:
+                rows = []
+        finally:
+            db.close()
+    saved = {}
+    for provider_id, plan_id, price, tokens in rows:
+        if provider_id not in PLANS:
+            continue
+        saved[provider_id] = (plan_id, price, tokens)
     result = {}
-    for provider_id, price, tokens in rows:
-        if provider_id not in PROVIDERS:
-            continue
-        if isinstance(price, bool) or not isinstance(price, (int, float)):
-            continue
-        if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens <= 0:
-            continue
-        result[provider_id] = {"monthly_price_usd": float(price), "monthly_tokens": tokens}
+    for provider_id, plans in PLANS.items():
+        plan_id, price, tokens = saved.get(provider_id, (None, None, None))
+        detected = detected_plan(provider_id, root)
+        if plan_id not in plans:
+            plan_id = detected if detected in plans else DEFAULT_PLANS[provider_id]
+        plan = plans[plan_id]
+        effective_price = (float(price)
+                           if isinstance(price, (int, float)) and not isinstance(price, bool)
+                           and 0 <= price <= 100000 else plan["monthly_price_usd"])
+        item = {
+            "plan": plan_id,
+            "label": plan["label"],
+            "monthly_price_usd": effective_price,
+        }
+        if "weekly_credits" in plan:
+            item["weekly_credits"] = plan["weekly_credits"]
+        if detected:
+            item["detected_plan"] = detected
+        # Older versions stored a manual token allowance.  Keep it readable so
+        # an existing deployment keeps the same fallback until its plan is set.
+        if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0:
+            item["monthly_tokens"] = tokens
+        result[provider_id] = item
     return result
 
 
-def store_billing(root: Path | str | None, provider_id: str,
-                  monthly_price_usd, monthly_tokens) -> None:
-    """Set the two numbers behind a subscription's dollar-per-token estimate."""
+def store_billing(root: Path | str | None, provider_id: str, plan_id=None,
+                  monthly_price_usd=None, monthly_tokens=None) -> None:
+    """Save a built-in subscription plan, or clear the override.
+
+    ``monthly_price_usd`` is optional and only needed for a discount, annual
+    billing or another price the published plan does not capture.
+    """
     provider = PROVIDERS.get(provider_id)
     if provider is None:
         raise ValueError("Unknown entrypoint.")
-    if provider_id == "openrouter":
+    if provider_id not in PLANS:
         raise ValueError("OpenRouter is pay-per-use; it records its own cost.")
-    empty = monthly_price_usd is None and monthly_tokens is None
+    empty = plan_id is None and monthly_price_usd is None and monthly_tokens is None
     if empty:
         db = _connect(root, create=True)
         assert db is not None
@@ -329,24 +397,37 @@ def store_billing(root: Path | str | None, provider_id: str,
         finally:
             db.close()
         return
+    plans = PLANS[provider_id]
+    if plan_id is None:
+        plan_id = DEFAULT_PLANS[provider_id]
+    if plan_id not in plans:
+        raise ValueError("Choose a plan for this entrypoint.")
+    price = plans[plan_id]["monthly_price_usd"] if monthly_price_usd is None else monthly_price_usd
     try:
-        price = float(monthly_price_usd)
-        tokens = int(monthly_tokens)
+        price = float(price)
     except (TypeError, ValueError):
-        raise ValueError("Enter a monthly price and token allowance.") from None
-    if not (0 <= price <= 100000) or not (0 < tokens <= 10 ** 15):
-        raise ValueError("Enter a monthly price and token allowance.")
+        raise ValueError("Enter a valid monthly price.") from None
+    if not (0 <= price <= 100000):
+        raise ValueError("Enter a valid monthly price.")
+    if monthly_tokens is not None:
+        try:
+            monthly_tokens = int(monthly_tokens)
+        except (TypeError, ValueError):
+            raise ValueError("Enter a valid monthly token allowance.") from None
+        if not 0 < monthly_tokens <= 10 ** 15:
+            raise ValueError("Enter a valid monthly token allowance.")
     db = _connect(root, create=True)
     assert db is not None
     try:
         from datetime import datetime, timezone
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         db.execute(
-            f"INSERT INTO {BILLING_TABLE} (provider_id, monthly_price_usd, monthly_tokens, updated_at) "
-            "VALUES (?, ?, ?, ?) ON CONFLICT(provider_id) DO UPDATE SET "
+            f"INSERT INTO {BILLING_TABLE} (provider_id, plan_id, monthly_price_usd, monthly_tokens, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider_id) DO UPDATE SET "
+            "plan_id = excluded.plan_id, "
             "monthly_price_usd = excluded.monthly_price_usd, "
             "monthly_tokens = excluded.monthly_tokens, updated_at = excluded.updated_at",
-            (provider_id, price, tokens, stamp),
+            (provider_id, plan_id, price, monthly_tokens, stamp),
         )
         db.commit()
     finally:

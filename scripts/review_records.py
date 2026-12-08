@@ -157,8 +157,9 @@ def inventory(root, db, jobs=None):
                              else 'Public' if visibility.get(repo, True) else 'Private'), running=repo in active,
                              run=progress.get(repo), spend=None if spend is None else spend.get(repo),
                              model=model_config.load(model_config.patch_model_path(repo))))
+    default_chain = model_config.load_chain(model_config.scan_model_path(root))
     return {'projects': projects, 'findings': rows, 'total_spend_usd': total_project_spend(spend),
-            'default_model': model_config.load(model_config.patch_model_path())}
+            'default_model': default_chain[0] if default_chain else ''}
 
 
 def set_decision(root, db, repo, fid, decision):
