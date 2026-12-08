@@ -280,8 +280,11 @@ body { margin: 0; }
   font: .8125rem ui-monospace, monospace;
 }
 /* Clearing inside the editor is the way back to the inherited default. */
-.stage-model-editor-row { display: flex; align-items: flex-start; gap: var(--ax-space-12); }
+.stage-model-editor-row { display: flex; align-items: flex-end; gap: var(--ax-space-12); }
 .stage-model-editor-row .model-picker { flex: 1 1 auto; min-width: 0; }
+/* The picker's control is 44px tall and the small icon button is 32px; lift
+   the button by half the difference to centre it on the input. */
+.stage-model-clear { margin-bottom: .375rem; }
 .stage-model-clear.aksel-button[data-variant="tertiary"],
 .stage-model-clear.aksel-button[data-variant="tertiary"]:hover { color: var(--ax-text-danger); }
 .stage-model-editor,
