@@ -58,12 +58,12 @@ function PhaseModel({ phase, name, saved, inherited, save, control }) {
     </div>
     {editorOpen && <div ref={editor} className="stage-model-editor" onBlur={leaveEditor}>
       <div className="stage-model-editor-row">
-        <ModelPicker label={`${name} models`} value={value} onChange={changeModels}/>
+        <ModelPicker label={`${name} models`} description="Models are tried in order of selection."
+          value={value} onChange={changeModels}/>
         <Button type="button" size="small" variant="tertiary" data-color="danger" className="stage-model-clear"
           icon={<TrashIcon aria-hidden/>} title="Clear model override" aria-label="Clear model override"
           onClick={() => changeModels([])}/>
       </div>
-      <BodyShort size="small" className="muted stage-model-hint">Models are tried in order of selection.</BodyShort>
     </div>}
   </section>;
 }

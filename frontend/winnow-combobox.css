@@ -93,6 +93,13 @@
     color: var(--wn-color-text);
   }
 
+  .wn-description {
+    margin-block-end: 6px;
+    color: var(--wn-color-text-muted);
+    font-size: 0.875rem;
+    line-height: 1.4;
+  }
+
   .wn-control {
     display: flex;
     flex-wrap: wrap;

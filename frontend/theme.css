@@ -300,7 +300,6 @@ body { margin: 0; }
 .stage-model-clear { margin-bottom: .375rem; }
 .stage-model-clear.aksel-button[data-variant="tertiary"],
 .stage-model-clear.aksel-button[data-variant="tertiary"]:hover { color: var(--ax-text-danger); }
-.stage-model-hint { margin-top: var(--ax-space-4); }
 .stage-model-editor,
 .stage-settings { margin-top: var(--ax-space-12); padding-top: var(--ax-space-12); border-top: 1px solid var(--ax-border-subtle); max-width: 55rem; min-width: 0; overflow-wrap: anywhere; }
 .stage-settings .aksel-form-field { max-width: 22rem; }
@@ -328,7 +327,6 @@ body { margin: 0; }
   font-weight: 500;
 }
 .model-picker .wn-chip__remove:hover { background: var(--ax-bg-accent-moderate-hover); }
-.model-picker__description { max-width: 72ch; }
 .model-chain-order { font-family: ui-monospace, monospace; font-size: .8125rem; overflow-wrap: anywhere; color: var(--ax-text-neutral-subtle); }
 .model-catalog-status { margin: var(--ax-space-8) 0; }
 .model-catalog-popover { display: grid; gap: var(--ax-space-8); max-width: 32rem; }

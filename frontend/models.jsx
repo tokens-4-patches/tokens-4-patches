@@ -189,6 +189,8 @@ export function ModelPicker({value, onChange, label, description, className = ''
     el.setAttribute('multiple', '');
     el.setAttribute('allow-add-new', '');
     el.setAttribute('clearable', 'false');
+    if (description) el.setAttribute('description', description);
+    else el.removeAttribute('description');
     el.strings = {
       loading: 'Loading models…',
       noResults: 'No matching models',
@@ -205,7 +207,7 @@ export function ModelPicker({value, onChange, label, description, className = ''
     };
     el.addEventListener('change', handler);
     return () => el.removeEventListener('change', handler);
-  }, [options]);
+  }, [options, description]);
 
   useEffect(() => {
     const el = field.current;
@@ -218,7 +220,6 @@ export function ModelPicker({value, onChange, label, description, className = ''
 
   return <div className={`model-picker ${className}`} {...props}>
     <winnow-combobox ref={field} label={label} placeholder="Search models, or type entrypoint/model"/>
-    {description && <BodyShort size="small" className="muted model-picker__description">{description}</BodyShort>}
     {values.length > 1 && <BodyShort size="small" className="model-chain-order">
       Tried in order: {values.map((model, index) => <React.Fragment key={model}>{index ? ' → ' : ''}{model}</React.Fragment>)}
     </BodyShort>}

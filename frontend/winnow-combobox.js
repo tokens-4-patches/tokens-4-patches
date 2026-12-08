@@ -61,6 +61,7 @@ export class WinnowCombobox extends HTMLElement {
     'required',
     'placeholder',
     'label',
+    'description',
     'name',
     'value',
     'debounce',
@@ -520,7 +521,28 @@ export class WinnowCombobox extends HTMLElement {
       this.labelEl.textContent = this.getAttribute('label');
     }
 
+    this._syncDescription();
     this._syncClearButton();
+  }
+
+  /** Optional hint between the label and the control, above the input. */
+  _syncDescription() {
+    const text = this.getAttribute('description');
+    if (!this.descriptionEl && text) {
+      this.descriptionEl = document.createElement('div');
+      this.descriptionEl.className = 'wn-description';
+      this.descriptionEl.id = `${this._uid}-description`;
+      this.control.before(this.descriptionEl);
+    }
+    if (!this.descriptionEl) return;
+    if (text) {
+      this.descriptionEl.textContent = text;
+      this.input.setAttribute('aria-describedby', this.descriptionEl.id);
+    } else {
+      this.descriptionEl.remove();
+      this.descriptionEl = null;
+      this.input.removeAttribute('aria-describedby');
+    }
   }
 
   // ------------------------------------------------------------------ source

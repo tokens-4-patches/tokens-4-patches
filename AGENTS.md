@@ -7,6 +7,7 @@
 
 ## UI conventions
 
+- Every human input reads top to bottom as **label → description → control**: put the label first, any description directly below it, and the input, select or combobox under both. Never put a hint or description below the control, and never rely on placeholder text as the label. If a surrounding heading already repeats the label, hide the visible label but keep it for assistive technology and show the description above the control.
 - Reserve `size="small"` for controls inside DataGrid rows, action cells and other dense table chrome. Use the default (medium) size for page-level actions, settings, forms and dialogs.
 - Settings that can be changed in place autosave through the shared `useAutosave` hook. Do not add Save or Clear buttons when a debounced write can do the job; clearing all fields is how an optional value is removed.
 - List state (search, filter, page, sort) belongs in the URL through `useListQuery`, so reloads and shared links keep the same view.
