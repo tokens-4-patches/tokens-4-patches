@@ -19,13 +19,13 @@
  *
  * ## Modes
  *
- * Colour tokens use `light-dark()`, and `:root` sets `color-scheme: light
- * dark`. That means one declaration flips a whole subtree:
+ * Colour tokens use `light-dark()`, so one declaration flips a whole subtree:
  *
  *   .dark-section { color-scheme: dark; }
  *
- * and native controls and scrollbars follow, because those read `color-scheme`
- * too. No duplicated token blocks, no `[data-theme]` attribute to maintain.
+ * The host page owns the root `color-scheme`: Aksel sets it on `:root`, `.light`
+ * and `.dark`. Do not set it here as well, or this layer overrides the explicit
+ * theme and native controls and icons follow the OS instead of the page.
  *
  * ## State
  *
@@ -41,8 +41,6 @@
 
 @layer winnow {
   :root {
-    color-scheme: light dark;
-
     --wn-font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
 
     /* Every pair below is verified by test/contrast.test.mjs against WCAG AA. */

@@ -146,6 +146,10 @@ body { margin: 0; }
 .delete-list li + li { margin-top: var(--ax-space-4); }
 .settings-summary { margin-bottom: var(--ax-space-16); }
 .settings-accordion .panel:last-child { margin-bottom: 0; }
+/* Aksel 8.24 leaves this button without a colour, so the chevron otherwise
+   inherits the browser's native button text instead of the app theme. */
+.site-shell .aksel-expansioncard__header-button,
+.site-shell .aksel-expansioncard__header-button:hover { color: var(--ax-text-neutral); }
 .target-actions { justify-content: flex-end; }
 .aksel-data-grid { min-width: 0; }
 /* The native button in the sortable header otherwise keeps the UA buttontext
@@ -358,7 +362,7 @@ body { margin: 0; }
 .aligned-fields > .aksel-form-field > .aksel-select__container { margin-top: auto; }
 .settings-toggle > summary { cursor: pointer; font-size: 1.25rem; font-weight: 600; padding-block: var(--ax-space-8); }
 .settings-toggle[open] > summary { margin-bottom: var(--ax-space-24); }
-.site-shell .navds-alert { margin-block: var(--ax-space-12); }
+.site-shell .aksel-alert { margin-block: var(--ax-space-12); }
 
 @media (max-width: 700px) {
   .scan-overview { grid-template-columns: minmax(0, 1fr); gap: var(--ax-space-24); }
