@@ -721,7 +721,7 @@ function DiskUsage({ disk }) {
   if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) return null;
   const percent = Math.min(100, (used / total) * 100);
   const tone = percent >= 90 ? 'danger' : percent >= 75 ? 'warning' : 'info';
-  return <section className="limits-group disk-usage" aria-label="Disk usage">
+  return <section className="disk-usage" aria-label="Disk usage">
     <div className="limits-heading"><span>Disk</span><small>{formatBytes(disk.free)} free</small></div>
     <div className="limits-body"><div className="limits-rows"><div className="limit-row">
       <span className="limit-label">Data root</span>

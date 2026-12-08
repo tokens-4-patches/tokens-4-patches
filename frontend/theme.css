@@ -128,7 +128,7 @@ body { margin: 0; }
 .settings-fields { max-width: 52rem; gap: var(--ax-space-24); }
 .limits-footer {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  grid-template-columns: minmax(0, 1.5fr) minmax(20rem, 1fr);
   align-items: start;
   gap: var(--ax-space-24) var(--ax-space-32);
   max-width: 64rem;
@@ -136,6 +136,10 @@ body { margin: 0; }
 }
 .limits-groups { display: grid; gap: var(--ax-space-24); min-width: 0; }
 .limits-group { display: grid; grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr); align-items: start; gap: var(--ax-space-8) var(--ax-space-24); }
+.disk-usage { display: grid; gap: var(--ax-space-8); min-width: 0; }
+@media (max-width: 60rem) {
+  .limits-footer { grid-template-columns: minmax(0, 1fr); }
+}
 .limits-heading { display: grid; gap: var(--ax-space-2); color: var(--ax-text-neutral-subtle); font-size: .8125rem; font-weight: 600; }
 .limits-heading small { font-weight: 400; }
 .limits-body { display: grid; gap: var(--ax-space-8); min-width: 0; }
