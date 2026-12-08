@@ -63,6 +63,7 @@ function PhaseModel({ phase, name, saved, inherited, save, control }) {
           icon={<TrashIcon aria-hidden/>} title="Clear model override" aria-label="Clear model override"
           onClick={() => changeModels([])}/>
       </div>
+      <BodyShort size="small" className="muted stage-model-hint">Models are tried in order of selection.</BodyShort>
     </div>}
   </section>;
 }

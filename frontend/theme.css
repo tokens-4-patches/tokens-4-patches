@@ -282,11 +282,25 @@ body { margin: 0; }
 /* Clearing inside the editor is the way back to the inherited default. */
 .stage-model-editor-row { display: flex; align-items: flex-end; gap: var(--ax-space-12); }
 .stage-model-editor-row .model-picker { flex: 1 1 auto; min-width: 0; }
+/* The stage name is already the visible title above; keep the picker's own
+   label for assistive technology and show the hint as small text instead. */
+.stage-model-editor .wn-label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 /* The picker's control is 44px tall and the small icon button is 32px; lift
    the button by half the difference to centre it on the input. */
 .stage-model-clear { margin-bottom: .375rem; }
 .stage-model-clear.aksel-button[data-variant="tertiary"],
 .stage-model-clear.aksel-button[data-variant="tertiary"]:hover { color: var(--ax-text-danger); }
+.stage-model-hint { margin-top: var(--ax-space-4); }
 .stage-model-editor,
 .stage-settings { margin-top: var(--ax-space-12); padding-top: var(--ax-space-12); border-top: 1px solid var(--ax-border-subtle); max-width: 55rem; min-width: 0; overflow-wrap: anywhere; }
 .stage-settings .aksel-form-field { max-width: 22rem; }
