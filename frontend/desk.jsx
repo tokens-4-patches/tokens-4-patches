@@ -714,16 +714,21 @@ function Desk() {
     return response.json();
   }
   async function refresh(path, body, success) {
-    setBusy(true); setMessage(null);
+    // Model pickers already hold the new value locally. Re-fetching the whole
+    // inventory for those autosaves makes the page flash and lose its place.
+    const quiet = path === '/api/scan-model' || path === '/api/patch-model'
+      || (path === '/api/report-stages' && body?.field === 'phase_model');
+    if (!quiet) { setBusy(true); setMessage(null); }
     try {
       const result = path && await request(path, body);
+      if (quiet) return true;
       setData(await request('/api/inventory'));
       if (path === '/api/submission/send' && !['submitted', 'blocked'].includes(result.status)) throw Error(result.status === 'uncertain' ? 'Outcome unknown. Check GitHub before reconciling.' : `GitHub rejected the submission (HTTP ${result.code}).`);
       if (path === '/api/submission/send' && result.status === 'blocked') setMessage({text: blockedNames[result.reason] || 'Submission blocked. Check the finding for guidance.'});
       else if (success) setMessage({text: typeof success === 'function' ? success(result) : success});
       return true;
     } catch (error) {setMessage({error: true, text: error.message}); return false;}
-    finally {setBusy(false);}
+    finally {if (!quiet) setBusy(false);}
   }
   useEffect(() => {if (storedToken()) refresh();}, []);
   useEffect(() => {

@@ -1,13 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useDebouncedCallback } from 'use-debounce';
 
-const statusText = {
-  pending: 'Unsaved changes',
-  saving: 'Saving…',
-  saved: 'Saved',
-  error: 'Not saved',
-};
-
 /**
  * Debounced write for settings that no longer have a Save button.
  *
@@ -60,7 +53,7 @@ export function useAutosave(current, saved, save, { delay = 700, shouldSave, onS
 }
 
 export function AutosaveStatus({ status, className = '' }) {
-  const text = statusText[status];
-  if (!text) return null;
-  return <span className={`autosave-status is-${status} ${className}`.trim()} role="status">{text}</span>;
+  // Autosave is quiet until it fails. The old "Saving…/Saved" text was noise.
+  if (status !== 'error') return null;
+  return <span className={`autosave-status is-error ${className}`.trim()} role="alert">Not saved</span>;
 }
