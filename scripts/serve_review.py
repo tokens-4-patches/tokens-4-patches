@@ -220,6 +220,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
     admin_script = (ASSETS / 'desk.js').read_bytes()
     admin_css = (ASSETS / 'desk.css').read_bytes()
     inventory_cache = SnapshotCache(inventory_ttl)
+    usage_cache = SnapshotCache(inventory_ttl)
 
     class Handler(BaseHTTPRequestHandler):
         def parse_request(self):
@@ -243,6 +244,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
             if self.command == 'POST' and status < 400:
                 # A successful change must be visible to the next inventory read.
                 inventory_cache.invalidate()
+                usage_cache.invalidate()
             self.send_response(status)
             self.send_header('X-Request-ID', self.request_id)
             self.send_header('Content-Type', media_type)
@@ -406,12 +408,16 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 models = catalog.snapshot() if catalog is not None else model_catalog.read_snapshot(data_root)
                 self.respond(200, json.dumps(models).encode(), 'application/json')
             elif path == '/usage.json' and data_root is not None:
-                try:
+                def build_usage():
                     opencode = data_root / 'state/opencode-v1/data/opencode/opencode.db'
                     usage = usage_status(data_root / 'runs', opencode, data_root / 'state', jobs)
+                    return json.dumps(usage).encode()
+
+                try:
+                    payload = usage_cache.get(build_usage)
                 except (OSError, ValueError, sqlite3.Error):
                     return self.respond(503, b'Usage is unavailable.', 'text/plain')
-                self.respond(200, json.dumps(usage).encode(), 'application/json')
+                self.respond(200, payload, 'application/json')
             elif path in ('/', '/findings', '/findings.html') and data_root is not None:
                 heading = 'Admin dashboard' if path == '/' else 'Findings'
                 self.respond(200, admin_page.substitute(heading=heading).encode(), 'text/html; charset=utf-8')

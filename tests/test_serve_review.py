@@ -353,6 +353,17 @@ class FindingsReviewTest(unittest.TestCase):
         # Entrypoint names are public status, but a key value never is.
         self.assertNotIn('secret', json.dumps(data))
 
+    def test_usage_payload_is_shared_between_reads(self):
+        root = self.db.parent
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('owner/project\n')
+        self.start_admin(root, inventory_ttl=30)
+        with patch('serve_review.usage_status', return_value={'models': [], 'points': []}) as build:
+            first = self.request(route='/usage.json')
+            second = self.request(route='/usage.json')
+        self.assertEqual((first[0], first[2]), (second[0], second[2]))
+        self.assertEqual(build.call_count, 1)
+
     def start_admin(self, root, token='test-key', **options):
         """Serve the private dashboard for ``root``; later requests go to it."""
         admin = make_server(self.db, port=0, data_root=root, token=token, **options)
