@@ -218,26 +218,6 @@ function findingPhaseProgress(item) {
   return { completed, active };
 }
 
-function findingProgressNote(item) {
-  const terminal = item.state === 'Rejected' || item.state === 'Duplicate';
-  if (terminal) {
-    if (item.review === 'submitted') return `Submitted to GitHub before this finding was marked ${item.state.toLowerCase()}.`;
-    if (['in_flight', 'uncertain', 'blocked'].includes(item.review)) return `A submission was started before this finding was marked ${item.state.toLowerCase()}.`;
-    return item.state === 'Rejected'
-      ? 'Rejected by the scanner. This finding is not eligible for reporting or submission.'
-      : 'Closed as a duplicate by the scanner. This finding is not eligible for reporting or submission.';
-  }
-  if (item.state === 'Pending') return 'Validation is still running. Counter-analysis and sandbox results are pending.';
-  if (item.review === 'submitted') return 'Submitted to GitHub.';
-  if (item.review === 'in_flight') return 'Submission to GitHub is in progress.';
-  if (item.review === 'uncertain') return 'Submission outcome is uncertain. Check GitHub and reconcile it here.';
-  if (item.review === 'blocked') return 'GitHub submission is blocked for this repository.';
-  if (item.review === 'irrelevant') return 'Dismissed. It will not be submitted.';
-  if (item.verified && item.summary) return 'Validated with saved evidence. Ready to submit to GitHub.';
-  if (item.verified) return 'Validated with saved evidence. The report is not written yet.';
-  return 'No verified evidence. It cannot be submitted.';
-}
-
 function FindingProgress({ item }) {
   const { completed, active } = findingPhaseProgress(item);
   const running = item.state === 'Pending' || item.review === 'in_flight';
@@ -251,7 +231,6 @@ function FindingProgress({ item }) {
         })}
       </WorkingStepper>
     </div>
-    <BodyShort size="small" className="muted">{findingProgressNote(item)}</BodyShort>
   </section>;
 }
 
