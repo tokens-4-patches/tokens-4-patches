@@ -5,6 +5,12 @@
 - GLM models overthink badly and waste tokens on reasoning. When spawning one (for example `zai-coding-plan/glm-5.4`), pin the lowest thinking variant, `zai-coding-plan/glm-5.4#low`, and keep the task narrowly scoped.
 - Always commit and push a coherent unit of work once it is complete and tested. Do the developer-sensible thing: keep the commit scoped, exclude secrets, generated caches and another agent's uncommitted work, write a clear message that explains the behavior change, and sync with the remote before pushing when needed.
 
+## Ambiguous design decisions
+
+- When a task turns on a hard-to-reverse design or architecture choice, stop and ask the operator before implementing. Ask one focused round, with a recommended option first and a one-line trade-off for each choice. Ask only what the codebase cannot answer, and wait for the answers instead of guessing.
+- Keep agreed decisions where the next agent will find them. Update this file for working rules, `README.md` for operator-visible behaviour, and a nearby code comment for a local invariant.
+- If a decision is hard to reverse, surprising without context and a real trade-off, record it as a short ADR under `docs/adr/`. Create that directory only when the first decision warrants one; the conversation is not a substitute for the record.
+
 ## UI conventions
 
 - Every human input reads top to bottom as **label → description → control**: put the label first, any description directly below it, and the input, select or combobox under both. Never put a hint or description below the control, and never rely on placeholder text as the label. If a surrounding heading already repeats the label, hide the visible label but keep it for assistive technology and show the description above the control.

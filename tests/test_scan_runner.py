@@ -111,7 +111,10 @@ class ScanRunnerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         work = self.root / 'runs/acme-web'
         self.assertEqual((work / 'src/README.md').read_text(), '# acme/web\n')
-        self.assertEqual(json.loads((work / 'meta.json').read_text())['repo'], 'acme/web')
+        meta = json.loads((work / 'meta.json').read_text())
+        self.assertEqual(meta['repo'], 'acme/web')
+        self.assertEqual(meta['commit'], subprocess.check_output(
+            ['git', '-C', str(self.root / 'targets/acme-web'), 'rev-parse', 'HEAD'], text=True).strip())
         self.assertTrue((work / 'Makefile').is_file() and (work / '.opencode/agents/exploiter.md').is_file())
         self.assertFalse((work / 'itemdb').exists())
         self.assertEqual(self.targets(), ['init'])

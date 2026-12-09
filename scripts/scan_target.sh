@@ -84,7 +84,7 @@ prepare_opencode_config "$work"
 
 # Publish this attempt only after the workspace is ready. A preparation
 # failure must not hide the previous interrupted stage, so it can be retried.
-write_meta "$work" "$slug"
+write_meta "$work" "$slug" "$clone_dir"
 emit_event "$work" "" "running" 0
 initializing=1
 attempted=0

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ActionMenu, Alert, BodyShort, Button, Dialog, ExpansionCard, Heading, Link, Pagination, ProgressBar, Select, Switch, TextField } from '@navikt/ds-react';
+import { ActionMenu, Alert, BodyShort, Button, Dialog, ExpansionCard, Heading, Link, Pagination, ProgressBar, Select, Switch, TextField, Textarea } from '@navikt/ds-react';
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
 import { ExternalLink, MarkdownText, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd, useConfirmDialog } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
@@ -113,11 +113,12 @@ function releaseStatus(item) {
   return { label: 'Not ready', tone: 'neutral' };
 }
 
-function Submission({ item, request, change, busy, decision }) {
+function Submission({ item, request, change, busy, decision, onAsk }) {
   const [mode, setMode] = useState('report'), [preview, setPreview] = useState(null), [advisory, setAdvisory] = useState('');
   const [loading, setLoading] = useState(false), [error, setError] = useState('');
   const [confirm, confirmDialog] = useConfirmDialog();
-  const identity = {repo: item.repo, id: item.id};
+  const identity = {repo: item.repo, id: item.id, manual: true};
+  const ask = <Button size="small" variant="tertiary" disabled={busy} onClick={onAsk}>Ask about this finding</Button>;
   async function prepare() {
     setLoading(true); setError(''); setPreview(null);
     try {setPreview(await request('/api/submission/preview', {...identity, mode}));}
@@ -133,11 +134,11 @@ function Submission({ item, request, change, busy, decision }) {
         <Button size="small" variant="secondary" disabled={busy} onClick={async () => {
           if (await confirm({title: 'Mark as not submitted?', description: 'Only do this after checking GitHub. The finding becomes eligible to send again.',
             confirmLabel: 'Verified not submitted', danger: true})) reconcile('');
-        }}>Verified not submitted</Button></div>{confirmDialog}</section>;
+        }}>Verified not submitted</Button></div>
+      <div className="finding-actions">{ask}</div>{confirmDialog}</section>;
   }
   const canSubmit = ['open', 'blocked'].includes(item.review) && item.verified;
   const canDismiss = ['open', 'irrelevant'].includes(item.review);
-  if (!canSubmit && !canDismiss) return null;
   return <section className="stack">
     {item.review === 'blocked' && <Alert variant="warning" size="small">
       <BodyShort>{blockedNames[item.blocked_reason] || 'GitHub would not accept a private report for this repository.'}</BodyShort>
@@ -165,8 +166,9 @@ function Submission({ item, request, change, busy, decision }) {
           onClick={() => change('/api/submission/send', {...identity, mode, digest: preview.digest}, 'Submitted to GitHub.')}>
           {mode === 'report' ? 'Send private report' : 'Create draft advisory'}
         </Button>}
-        <span className="finding-actions-spacer"/>
       </>}
+      <span className="finding-actions-spacer"/>
+      {ask}
       {canDismiss && <Button size="small" variant="secondary" data-color={decision === 'irrelevant' ? 'danger' : undefined}
         className={decision === 'irrelevant' ? 'finding-dismiss' : undefined}
         disabled={busy} onClick={() => change('/api/review', {repo: item.repo, id: item.id, decision}, `${item.id}: ${decision === 'open' ? 'Restored' : 'Dismissed'}`)}>
@@ -174,6 +176,79 @@ function Submission({ item, request, change, busy, decision }) {
       </Button>}
     </div>
   </section>;
+}
+
+function FindingDiscussion({ item, open, onClose, request, change }) {
+  const [messages, setMessages] = useState([]);
+  const [revision, setRevision] = useState(null);
+  const [original, setOriginal] = useState(null);
+  const [question, setQuestion] = useState('');
+  const [models, setModels] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    let stopped = false;
+    setError(''); setHistoryLoading(true);
+    request(`/api/finding/discussion?repo=${encodeURIComponent(item.repo)}&id=${encodeURIComponent(item.id)}`)
+      .then(result => {
+        if (stopped) return;
+        setMessages(result.messages || []); setRevision(result.revision || null); setOriginal(result.original || null);
+      })
+      .catch(e => {if (!stopped) setError(e.message);})
+      .finally(() => {if (!stopped) setHistoryLoading(false);});
+    return () => {stopped = true;};
+  }, [open, item.repo, item.id]);
+  async function send() {
+    const text = question.trim();
+    if (!text || loading) return;
+    setLoading(true); setError('');
+    try {
+      const result = await request('/api/finding/ask', {repo: item.repo, id: item.id, question: text, models});
+      setMessages(result.messages || []); setRevision(result.revision || null); setOriginal(result.original || null);
+      setQuestion('');
+      change();
+    } catch (e) {setError(e.message);}
+    finally {setLoading(false);}
+  }
+  async function apply() {
+    setError('');
+    if (await change('/api/finding/apply', {repo: item.repo, id: item.id}, 'Revision applied to the report.')) onClose();
+  }
+  const defaultModel = item.run_model || 'the configured default model';
+  return <Dialog open={open} onOpenChange={value => {if (!value) onClose();}}>
+    <Dialog.Popup width="large">
+      <Dialog.Header><Dialog.Title>Ask about {item.id}</Dialog.Title></Dialog.Header>
+      <Dialog.Body>
+        <div className="stack finding-discussion">
+          {revision && <Alert variant="info" size="small">
+            <BodyShort>Revision {revision.number} is shown on the finding. Apply it to the report when you want automatic submission to use it too.</BodyShort>
+          </Alert>}
+          <div className="finding-discussion-log" aria-live="polite">
+            {historyLoading ? <BodyShort className="muted">Loading discussion…</BodyShort>
+              : messages.length ? messages.map((message, index) => <div key={`${message.at || ''}-${index}`}
+                  className={`finding-message ${message.role === 'user' ? 'is-user' : 'is-agent'}`}>
+                  <BodyShort size="small" className="muted">{message.role === 'user' ? 'You' : 'Finding agent'}{message.model ? ` · ${message.model}` : ''}</BodyShort>
+                  {message.role === 'assistant' ? <MarkdownText>{message.text}</MarkdownText> : <BodyShort>{message.text}</BodyShort>}
+                </div>)
+              : <BodyShort className="muted">Ask the agent to explain, simplify or reword the finding. It reads the saved report and source snapshot.</BodyShort>}
+          </div>
+          {error && <BodyShort role="alert">{error}</BodyShort>}
+          <Textarea label="Question" description="For example: explain this more simply, or reword the summary and remediation idea." rows={4}
+            value={question} onChange={e => setQuestion(e.target.value)}/>
+          <ModelPicker value={models} onChange={value => setModels(value.slice(-1))} label="Agent model" showChain={false}
+            description={`Leave blank to use ${defaultModel}. The agent runs through OpenCode and uses tokens.`}/>
+          <div className="finding-actions">
+            <Button loading={loading} disabled={loading || !question.trim()} onClick={send}>Ask agent</Button>
+            {revision && <Button variant="secondary" disabled={loading} onClick={apply}>Apply revision to report</Button>}
+            <span className="finding-actions-spacer"/>
+            {original && <BodyShort size="small" className="muted">The original report text stays available with “Show original”.</BodyShort>}
+          </div>
+        </div>
+      </Dialog.Body>
+    </Dialog.Popup>
+  </Dialog>;
 }
 
 function detailValue(key, value) {
@@ -238,17 +313,37 @@ function FindingDetail({ item, change, busy, request }) {
   const fields = [['Severity', 'severity'], ['Confidence', 'confidence'], ['Category', 'category'], ['CWE', 'cwe'], ['Language', 'language'],
     ['Created', 'created_at'], ['Updated', 'updated_at'], ['Submitted', 'submitted_at'], ['Advisory state', 'github'], ['Pull request', 'patch'], ['Patch step', 'patch_step']];
   const decision = item.review === 'open' ? 'irrelevant' : 'open';
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const summary = showOriginal && item.original_summary !== undefined ? item.original_summary : item.summary;
+  const remediation = showOriginal && item.original_remediation !== undefined ? item.original_remediation : item.remediation;
   return <div className="detail-body">
     <Heading level="3" size="small">{item.id}: {item.title}</Heading>
     <FindingProgress item={item}/>
-    {['summary', 'remediation idea'].map(key => item[key] && <section key={key} className="finding-report-section">
-      <Heading level="4" size="xsmall">{key === 'summary' ? 'Summary' : 'Remediation idea'}</Heading>
-      <MarkdownText>{item[key]}</MarkdownText>
+    {item.revision && <div className="finding-revision">
+      <BodyShort size="small">Showing agent revision {item.revision}{item.revision_applied ? ', applied to the report' : ''}.</BodyShort>
+      <Button size="small" variant="tertiary" onClick={() => setShowOriginal(value => !value)}>
+        {showOriginal ? 'Show latest revision' : 'Show original'}
+      </Button>
+    </div>}
+    {item.rejection_reason && <section className="finding-report-section finding-rejection">
+      <Heading level="4" size="xsmall">Why this was rejected</Heading>
+      <MarkdownText>{item.rejection_reason}</MarkdownText>
+    </section>}
+    {[['Summary', summary], ['Remediation idea', remediation]].map(([label, value]) => value && <section key={label} className="finding-report-section">
+      <Heading level="4" size="xsmall">{label}</Heading>
+      <MarkdownText>{value}</MarkdownText>
     </section>)}
+    {item.sources?.length > 0 && <section className="finding-report-section">
+      <Heading level="4" size="xsmall">Affected source</Heading>
+      <ul className="source-link-list">{item.sources.map(source =>
+        <li key={source.url}><ExternalLink href={source.url}>{source.label}</ExternalLink></li>)}</ul>
+    </section>}
     <dl className="record-fields">{fields.map(([label, key]) => item[key] && <div key={key}><dt>{label}</dt><dd>{detailValue(key, item[key])}</dd></div>)}</dl>
     {item.advisory && <ExternalLink href={`https://github.com/${item.repo}/security/advisories/${item.advisory}`}>{item.advisory}</ExternalLink>}
     {item.pull && <ExternalLink href={item.pull}>Open patch pull request</ExternalLink>}
-    <Submission item={item} change={change} busy={busy} request={request} decision={decision}/>
+    <Submission item={item} change={change} busy={busy} request={request} decision={decision} onAsk={() => setAsking(true)}/>
+    {asking && <FindingDiscussion item={item} open={asking} onClose={() => setAsking(false)} request={request} change={change}/>}
   </div>;
 }
 

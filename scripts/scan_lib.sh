@@ -255,14 +255,18 @@ PY
 }
 
 write_meta() {
-  local work="$1" slug="$2"
-  python3 - "$work/meta.json" "$slug" "$CODECOME_MODELS" <<'PY'
+  local work="$1" slug="$2" clone="${3:-}" commit=""
+  if [[ -n "$clone" ]]; then
+    commit="$(git -C "$clone" rev-parse HEAD 2>/dev/null || true)"
+  fi
+  python3 - "$work/meta.json" "$slug" "$CODECOME_MODELS" "$commit" <<'PY'
 import datetime, json, sys
-path, slug, models = sys.argv[1:4]
+path, slug, models, commit = sys.argv[1:5]
 models = [line for line in models.splitlines() if line.strip()]
 json.dump(
     {
         "repo": slug,
+        "commit": commit,
         "model": models[0] if models else "",
         "models": models,
         "started_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),

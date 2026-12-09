@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 
+import finding_discussion
 import github_credential
 import github_rate
 import scan_config
@@ -43,7 +44,7 @@ def meets_threshold(row, min_severity, min_confidence):
             and CONFIDENCE_RANK[confidence] >= CONFIDENCE_RANK[min_confidence])
 
 
-def prepare(root, conn, repo, fid, mode):
+def prepare(root, conn, repo, fid, mode, manual=False):
     if not repository(repo) or mode not in ('report', 'advisory') or repo not in parse((root / 'config/repos.txt').read_text()):
         raise ReviewError('Select a listed project and a submission type.')
     key = f'{repo}#{fid}'
@@ -53,10 +54,13 @@ def prepare(root, conn, repo, fid, mode):
     matches = [r for r in saved_findings(root) if (r['repo'], r['id']) == (repo, fid)]
     if len(matches) != 1 or not matches[0]['verified'] or not matches[0].get('summary'):
         raise ReviewError('A unique, confirmed finding with a saved summary and validation evidence is required.')
+    if manual:
+        finding_discussion.overlay_rows(root, matches)
     row = matches[0]
-    description = '## Summary\n' + row['summary']
-    if row.get('remediation idea'):
-        description += '\n\n## Remediation idea\n' + row['remediation idea']
+    prefix = '> Manually reviewed and submitted by a maintainer.\n\n' if manual else ''
+    description = prefix + '## Summary\n' + row['summary']
+    if row.get('remediation'):
+        description += '\n\n## Remediation idea\n' + row['remediation']
     payload = {'summary': row['title'][:1024], 'description': description}
     severity = row.get('severity', '').lower()
     if severity in ('low', 'medium', 'high', 'critical'):
@@ -86,10 +90,13 @@ def handle(root, db, action, body):
     repo, fid = body['repo'], body['id']
     if not repository(repo) or not isinstance(fid, str):
         raise ReviewError('Invalid finding.')
+    manual = body.get('manual', False)
+    if type(manual) is not bool:
+        raise ReviewError('Invalid review state.')
     key = f'{repo}#{fid}'
     with store(db) as conn:
         if action == 'preview':
-            return prepare(root, conn, repo, fid, body['mode'])
+            return prepare(root, conn, repo, fid, body['mode'], manual)
         # The lock covers the network request as well as manual reconciliation.
         # A crash releases it, but leaves in_flight on disk for the operator.
         with db.with_name('advisories.lock').open('a') as lock:
@@ -110,13 +117,14 @@ def handle(root, db, action, body):
                     put(conn, key, entry)
                     return {}
                 mode = body['mode']
-                preview = prepare(root, conn, repo, fid, mode)
+                preview = prepare(root, conn, repo, fid, mode, manual)
                 if preview['digest'] != body['digest']:
                     raise ReviewError('The finding changed. Preview it again before sending.')
                 token = github_credential.worker_token()
                 if not token:
                     raise ReviewError('Save a GitHub token before submitting.')
-                entry = dict(repo=repo, finding=fid, method=mode, at=datetime.now(timezone.utc).isoformat(), status='in_flight')
+                entry = dict(repo=repo, finding=fid, method=mode, manual=manual,
+                             at=datetime.now(timezone.utc).isoformat(), status='in_flight')
                 put(conn, key, entry)
             try:
                 result = github(token, repo, '/security-advisories/reports' if mode == 'report' else '/security-advisories', preview['payload'])

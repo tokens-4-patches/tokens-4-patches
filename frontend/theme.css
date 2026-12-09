@@ -51,14 +51,14 @@ body { margin: 0; }
 .markdown { max-width: 78ch; overflow-wrap: anywhere; }
 .markdown > :first-child { margin-block-start: 0; }
 .markdown > :last-child { margin-block-end: 0; }
-.markdown p, .markdown ul, .markdown ol, .markdown pre, .markdown table, .markdown blockquote { margin-block: 0 var(--ax-space-12); }
-.markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { margin-block: var(--ax-space-20) var(--ax-space-8); line-height: 1.25; }
+.markdown p, .markdown ul, .markdown ol, .markdown pre, .markdown table, .markdown blockquote { margin-block: 0 var(--ax-space-16); }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { margin-block: var(--ax-space-24) var(--ax-space-12); line-height: 1.25; }
 .markdown h1 { font-size: 1.35rem; }
 .markdown h2 { font-size: 1.2rem; }
 .markdown h3 { font-size: 1.1rem; }
 .markdown h4, .markdown h5, .markdown h6 { font-size: 1rem; }
 .markdown ul, .markdown ol { padding-inline-start: 1.5rem; }
-.markdown li + li { margin-block-start: var(--ax-space-4); }
+.markdown li + li { margin-block-start: var(--ax-space-8); }
 .markdown code { padding: .1em .3em; border-radius: var(--ax-radius-4); background: var(--ax-bg-neutral-moderate); font: .875em ui-monospace, monospace; }
 .markdown pre { padding: var(--ax-space-12); border-radius: var(--ax-radius-8); background: var(--ax-bg-neutral-soft); overflow-x: auto; }
 .markdown pre code { padding: 0; background: none; }
@@ -268,7 +268,16 @@ body { margin: 0; }
 .activity-dot.is-failed { background: var(--ax-text-danger); }
 .activity-dot.is-interrupted { background: var(--ax-text-warning); }
 .detail-body { display: grid; gap: var(--ax-space-12); padding: var(--ax-space-16) var(--ax-space-24); padding-inline-start: calc(50px + var(--ax-space-16)); }
-.finding-report-section { display: grid; gap: var(--ax-space-8); }
+.finding-report-section { display: grid; gap: var(--ax-space-12); }
+.finding-revision { display: flex; align-items: center; justify-content: space-between; gap: var(--ax-space-8); flex-wrap: wrap; color: var(--ax-text-neutral-subtle); }
+.finding-rejection { padding-inline-start: var(--ax-space-16); border-inline-start: 3px solid var(--ax-border-danger); }
+.source-link-list { display: grid; gap: var(--ax-space-4); margin: 0; padding: 0; list-style: none; }
+.source-link-list a { font: .875rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+.finding-discussion-log { display: grid; gap: var(--ax-space-12); max-height: 26rem; overflow-y: auto; padding: var(--ax-space-16); border: 1px solid var(--ax-border-subtle); border-radius: var(--ax-radius-8); background: var(--ax-bg-neutral-soft); }
+.finding-message { display: grid; gap: var(--ax-space-4); min-width: 0; }
+.finding-message.is-user { padding: var(--ax-space-12); border-radius: var(--ax-radius-8); background: var(--ax-bg-default); }
+.finding-message.is-agent .markdown { font-size: .9375rem; }
+.finding-discussion .finding-actions { margin-top: 0; }
 .finding-stepper { padding-block: var(--ax-space-24); }
 .finding-stepper-scroll { overflow-x: auto; padding-bottom: var(--ax-space-4); }
 .finding-stepper-scroll .aksel-stepper { min-width: 46rem; }

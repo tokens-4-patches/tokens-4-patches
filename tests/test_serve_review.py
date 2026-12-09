@@ -1,7 +1,9 @@
 import fcntl
+import hashlib
 import http.client
 import io
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -16,6 +18,7 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from snapshot_cache import SnapshotCache
 from serve_review import make_server, patch_jobs
+import finding_discussion
 import github_credential
 import model_catalog
 import model_config
@@ -147,6 +150,159 @@ class FindingsReviewTest(unittest.TestCase):
         rows = review_records.inventory(root, self.db)['findings']
         self.assertEqual({row['state'] for row in rows}, {'Rejected', 'Duplicate'})
         self.assertEqual({row['review'] for row in rows}, {'not_applicable'})
+
+    def test_finding_detail_links_the_pinned_source_and_explains_a_rejection(self):
+        root = self.db.parent
+        work = root / 'runs/project'
+        directory = work / 'itemdb/findings/REJECTED'
+        directory.mkdir(parents=True)
+        commit = 'a' * 40
+        (work / 'meta.json').write_text(json.dumps({'repo': 'owner/project', 'commit': commit, 'model': 'openrouter/vendor/x'}))
+        (directory / 'CC-01-missing-check.md').write_text(
+            '---\nid: CC-01\nstatus: REJECTED\ntitle: Missing check\nfiles:\n  - src/api.py\n---\n'
+            '## Summary\nA short summary.\n\n'
+            '## Affected code\nCallers in `src/api.py:12-14` reach the sink.\n\n'
+            '## Counter-analysis\nReviewer conclusion: a framework guard makes this unreachable.\n\n'
+            '## Validation result\nNo reproduction was possible.\n')
+        row = review_records.inventory(root, self.db)['findings'][0]
+        self.assertEqual(row['state'], 'Rejected')
+        self.assertEqual(row['sources'][0]['url'],
+                         f'https://github.com/owner/project/blob/{commit}/src/api.py#L12-L14')
+        self.assertEqual(row['sources'][0]['label'], 'src/api.py:12-14')
+        self.assertIn('Reviewer conclusion', row['rejection_reason'])
+        self.assertIn('No reproduction was possible', row['rejection_reason'])
+        self.assertEqual(row['run_model'], 'openrouter/vendor/x')
+
+    def test_manual_submission_marks_the_description_and_uses_a_latest_revision(self):
+        root = self.db.parent
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('example/project\n')
+        work = root / 'runs/project'
+        finding = work / 'itemdb/findings/CONFIRMED/CC-01-test.md'
+        finding.parent.mkdir(parents=True)
+        (work / 'meta.json').write_text(json.dumps({'repo': 'example/project'}))
+        evidence = work / 'itemdb/evidence/CC-01/check.txt'
+        evidence.parent.mkdir(parents=True)
+        evidence.write_text('fixture')
+        finding.write_text(
+            '---\nid: CC-01\nstatus: CONFIRMED\nconfidence: CONFIRMED\ntitle: Test record\n---\n'
+            '## Summary\nOriginal summary\n\n## Remediation idea\nOriginal fix\n')
+        row = review_records.saved_findings(root)[0]
+        finding_discussion._save(root, 'example/project#CC-01', {
+            'base': {'summary': 'Original summary', 'remediation': 'Original fix'},
+            'messages': [],
+            'revisions': [{'number': 1, 'summary': 'Clearer summary', 'remediation': 'Clearer fix',
+                           'at': '2026-01-01T00:00:00Z', 'model': 'openrouter/vendor/x'}],
+            'applied': None,
+        })
+        preview = review_submission.handle(root, self.db, 'preview', {
+            'repo': 'example/project', 'id': 'CC-01', 'mode': 'report', 'manual': True})
+        self.assertTrue(preview['payload']['description'].startswith(
+            '> Manually reviewed and submitted by a maintainer.\n\n## Summary\nClearer summary'))
+        self.assertIn('Clearer fix', preview['payload']['description'])
+        with patch.object(github_credential, 'worker_token', return_value='fixture'), \
+                patch.object(review_submission, 'github', return_value={'ghsa_id': 'GHSA-2345-6789-cfgh'}):
+            review_submission.handle(root, self.db, 'send', {
+                'repo': 'example/project', 'id': 'CC-01', 'mode': 'report', 'manual': True,
+                'digest': preview['digest']})
+        with closing(sqlite3.connect(self.db)) as db:
+            entry = json.loads(db.execute("SELECT data FROM submissions").fetchone()[0])
+        self.assertTrue(entry['manual'])
+        # Automatic submission keeps the file text and adds no review marker.
+        row = review_records.saved_findings(root)[0]
+        self.assertEqual(row['summary'], 'Original summary')
+        finding_discussion.apply_latest(root, row)
+        self.assertIn('## Summary\n\nClearer summary', finding.read_text())
+
+    def test_finding_discussion_overlays_a_revision_and_applies_it_to_the_report(self):
+        root = self.db.parent
+        work = root / 'runs/project'
+        finding = work / 'itemdb/findings/REJECTED/CC-01-example.md'
+        finding.parent.mkdir(parents=True)
+        (work / 'meta.json').write_text('{"repo":"owner/project"}')
+        finding.write_text(
+            '---\nid: CC-01\nstatus: REJECTED\ntitle: Example\nupdated_at: "2026-01-01"\n---\n'
+            '# Summary\nOld summary\n\n# Remediation idea\nOld fix\n\n# Notes\nKeep this note.\n')
+        finding_discussion._save(root, 'owner/project#CC-01', {
+            'base': {'summary': 'Old summary', 'remediation': 'Old fix'},
+            'messages': [{'role': 'user', 'text': 'Simplify it', 'at': '2026-01-01T00:00:00Z'},
+                         {'role': 'assistant', 'text': 'Here is a shorter version.', 'at': '2026-01-01T00:00:01Z'}],
+            'revisions': [{'number': 1, 'summary': 'New summary', 'remediation': 'New fix',
+                           'at': '2026-01-01T00:00:01Z', 'model': 'openrouter/vendor/x'}],
+            'applied': None,
+        })
+        row = review_records.saved_findings(root)[0]
+        review_records.inventory(root, self.db)
+        overlay = review_records.saved_findings(root)[0]
+        finding_discussion.overlay_rows(root, [overlay])
+        self.assertEqual((overlay['summary'], overlay['original_summary']), ('New summary', 'Old summary'))
+        self.assertEqual(finding_discussion.view(root, overlay)['messages'][0]['text'], 'Simplify it')
+        finding_discussion.apply_latest(root, overlay)
+        text = finding.read_text()
+        self.assertIn('# Summary\n\nNew summary', text)
+        self.assertIn('# Remediation idea\n\nNew fix', text)
+        self.assertIn('# Notes\nKeep this note.', text)
+        self.assertNotIn('updated_at: "2026-01-01"', text)
+
+    def test_finding_agent_runs_read_only_and_saves_a_revision(self):
+        root = self.db.parent
+        work = root / 'runs/project'
+        (work / 'src').mkdir(parents=True)
+        (work / 'src/api.py').write_text('fixture\n')
+        (work / 'meta.json').write_text(json.dumps({'repo': 'owner/project', 'model': 'openrouter/vendor/run'}))
+        finding = work / 'itemdb/findings/CONFIRMED/CC-01-example.md'
+        finding.parent.mkdir(parents=True)
+        evidence = work / 'itemdb/evidence/CC-01/check.txt'
+        evidence.parent.mkdir(parents=True)
+        evidence.write_text('fixture')
+        finding.write_text('---\nid: CC-01\nstatus: CONFIRMED\ntitle: Example\n---\n'
+                           '## Summary\nOld summary\n\n## Remediation idea\nOld fix\n')
+        identity = hashlib.sha256(b'owner/project#CC-01').hexdigest()[:16]
+        binary = root / 'fake-opencode'
+        binary.write_text('#!/bin/sh\n'
+                          'dir=""\n'
+                          'while [ $# -gt 0 ]; do\n'
+                          '  if [ "$1" = "--dir" ]; then dir="$2"; shift 2; else shift; fi\n'
+                          'done\n'
+                          f'printf \'{{"reply":"Useful answer","summary":"Clearer summary"}}\' > '
+                          f'"$dir/.finding-agent/{identity}/reply.json"\n')
+        binary.chmod(0o755)
+        self.enterContext(patch.dict(os.environ, OPENCODE_V1_BIN=str(binary)))
+        row = review_records.saved_findings(root)[0]
+        with patch.object(finding_discussion.providers, 'key', return_value='fixture-key'):
+            result = finding_discussion.ask(root, row, 'Simplify the summary', ['openrouter/vendor/run'])
+        self.assertEqual(result['messages'][0]['text'], 'Simplify the summary')
+        self.assertEqual(result['messages'][1]['text'], 'Useful answer')
+        self.assertEqual(result['revision']['summary'], 'Clearer summary')
+        self.assertEqual(result['original']['summary'], 'Old summary')
+        overlay = review_records.saved_findings(root)[0]
+        finding_discussion.overlay_rows(root, [overlay])
+        self.assertEqual((overlay['summary'], overlay['original_summary']), ('Clearer summary', 'Old summary'))
+
+    def test_finding_discussion_routes_require_auth_and_use_the_saved_finding(self):
+        root = self.db.parent
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('owner/project\n')
+        work = root / 'runs/project'
+        work.mkdir(parents=True)
+        (work / 'meta.json').write_text('{"repo":"owner/project","model":"openrouter/vendor/run"}')
+        finding = work / 'itemdb/findings/REJECTED/CC-01-example.md'
+        finding.parent.mkdir(parents=True)
+        finding.write_text('---\nid: CC-01\nstatus: REJECTED\ntitle: Example\n---\n## Summary\nOld summary\n')
+        headers = self.start_admin(root)
+        self.assertEqual(self.request(route='/api/finding/discussion?repo=owner/project&id=CC-01')[0], 401)
+        status, _, body = self.request(route='/api/finding/discussion?repo=owner/project&id=CC-01', headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['messages'], [])
+        with patch.object(finding_discussion, 'ask',
+                          return_value={'messages': [{'role': 'assistant', 'text': 'Answer'}],
+                                        'revision': None, 'original': None}) as ask:
+            status, _, body = self.request('POST', '/api/finding/ask', headers, json.dumps({
+                'repo': 'owner/project', 'id': 'CC-01', 'question': 'Why was this rejected?'}))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)['messages'][0]['text'], 'Answer')
+        self.assertEqual(ask.call_args.args[1]['id'], 'CC-01')
+        self.assertEqual(ask.call_args.args[1]['run_model'], 'openrouter/vendor/run')
 
     def test_date_only_timestamps_keep_the_report_time_and_submission_method(self):
         root = self.db.parent
@@ -676,6 +832,10 @@ class FindingsReviewTest(unittest.TestCase):
         previews.mkdir(parents=True)
         (previews / 'owner-project--CC-01.json').write_text('{}')
         (previews / 'other-project--CC-01.json').write_text('{}')
+        finding_discussion._save(root, 'owner/project#CC-01', {
+            'base': {'summary': 'A', 'remediation': 'B'}, 'messages': [], 'revisions': [], 'applied': None})
+        finding_discussion._save(root, 'other/project#CC-01', {
+            'base': {'summary': 'A', 'remediation': 'B'}, 'messages': [], 'revisions': [], 'applied': None})
         job = root / 'private-job'
         job.mkdir()
         (job / 'job.json').write_text('{"repo": "owner/project"}')
@@ -710,6 +870,8 @@ class FindingsReviewTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM submissions WHERE finding_key LIKE 'owner/project#%'").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT finding_key FROM reviews").fetchall(), [('other/project#CC-01',)])
             self.assertEqual(db.execute("SELECT repo FROM scan_order").fetchall(), [('other/project',)])
+        with closing(sqlite3.connect(finding_discussion.database(root))) as db:
+            self.assertEqual(db.execute("SELECT finding_key FROM discussions").fetchall(), [('other/project#CC-01',)])
         self.assertEqual((tools / 'codeql').read_text(), 'fixture')
         projects = json.loads(self.request(route='/api/inventory', headers=headers)[2])['projects']
         self.assertNotIn('owner/project', [project['repo'] for project in projects])

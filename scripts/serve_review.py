@@ -17,6 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
 from time import monotonic
+from urllib.parse import parse_qs
+import finding_discussion
 import github_credential
 import github_rate
 import github_sync
@@ -24,7 +26,7 @@ import model_catalog
 import model_config
 import providers
 
-from review_records import inventory, set_decision
+from review_records import inventory, saved_findings, set_decision
 from serve_dashboard import STATUSES as PATCH_STATUSES
 from serve_status import public_cycle, usage_status
 from target_visibility import change_pool, set_public
@@ -46,12 +48,13 @@ ASSETS = Path(__file__).resolve().parents[1] / 'review'
 DOCKER_SOCKET = '/var/run/docker.sock'
 LOG = logging.getLogger(__name__)
 SUBMISSION_ROUTES = frozenset({'/api/submission/preview', '/api/submission/send', '/api/submission/reconcile'})
-WRITE_ROUTES = SUBMISSION_ROUTES | {
+FINDING_ROUTES = frozenset({'/api/finding/ask', '/api/finding/apply'})
+WRITE_ROUTES = SUBMISSION_ROUTES | FINDING_ROUTES | {
     '/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model',
     '/api/scan-model', '/api/provider-keys', '/api/provider-billing', '/api/report-stages', '/api/run', '/api/resume',
     '/api/patch-retry',
 }
-API_ROUTES = WRITE_ROUTES | {'/api/inventory', '/api/models'}
+API_ROUTES = WRITE_ROUTES | {'/api/inventory', '/api/models', '/api/finding/discussion'}
 SECTIONS = {
     'reviews': ('Review decisions', {'irrelevant': 'Dismissed'}),
     'submissions': ('Submissions', {
@@ -146,6 +149,15 @@ def patch_jobs(directory, limit=50):
             continue
     jobs.sort(key=lambda item: item["updated_at"], reverse=True)
     return jobs[:limit]
+
+
+def finding_row(root, repo, fid):
+    """Return the unique inventory row a discussion request names."""
+    matches = [row for row in saved_findings(root) if (row['repo'], row['id']) == (repo, fid)]
+    if len(matches) != 1:
+        raise finding_discussion.DiscussionError('Unknown or ambiguous finding.')
+    finding_discussion.overlay_rows(root, matches)
+    return matches[0]
 
 
 def start_github_sync(db, stop):
@@ -298,6 +310,18 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     except review_submission.ReviewError as exc:
                         return self.respond(409, str(exc).encode(), 'text/plain')
                     return self.respond(200, json.dumps(result).encode(), 'application/json')
+                if self.path in FINDING_ROUTES:
+                    try:
+                        row = finding_row(data_root, body['repo'], body['id'])
+                        if self.path == '/api/finding/ask':
+                            result = finding_discussion.ask(data_root, row, body.get('question'), body.get('models'))
+                        else:
+                            result = finding_discussion.apply_latest(data_root, row)
+                    except finding_discussion.AgentUnavailable as exc:
+                        return self.respond(503, str(exc).encode(), 'text/plain')
+                    except finding_discussion.DiscussionError as exc:
+                        return self.respond(409, str(exc).encode(), 'text/plain')
+                    return self.respond(200, json.dumps(result).encode(), 'application/json')
                 if self.path == '/api/report-stages':
                     report_stages.set_setting(config.parent, body['repo'], body['field'], body['value'])
                 elif self.path == '/api/github-token':
@@ -364,7 +388,19 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
             if not self.valid_host():
                 return
             path = self.path.partition('?')[0]
-            if path == '/api/inventory' and data_root is not None:
+            if path == '/api/finding/discussion' and data_root is not None:
+                if not self.authorized():
+                    return
+                query = parse_qs(self.path.partition('?')[2])
+                try:
+                    row = finding_row(data_root, query.get('repo', [''])[0], query.get('id', [''])[0])
+                    result = finding_discussion.view(data_root, row)
+                except finding_discussion.DiscussionError as exc:
+                    return self.respond(404, str(exc).encode(), 'text/plain')
+                except (OSError, ValueError, sqlite3.Error):
+                    return self.respond(503, b'Could not read the finding discussion.', 'text/plain')
+                self.respond(200, json.dumps(result).encode(), 'application/json')
+            elif path == '/api/inventory' and data_root is not None:
                 if not self.authorized():
                     return
 

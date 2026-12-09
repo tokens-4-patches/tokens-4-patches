@@ -10,6 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 from collect_status import read_json
+import finding_discussion
 import model_config
 import report_stages
 from repo_config import normalize, parse
@@ -72,6 +73,7 @@ def purge(root, db, repo, jobs=None) -> dict:
             raise PurgeError('Another target shares this workspace name. Remove its files by hand.')
 
         records = 0
+        prefix = slug.casefold() + '#'
         if db.is_file():
             db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             with db.with_name('advisories.lock').open('a') as advisories:
@@ -82,7 +84,6 @@ def purge(root, db, repo, jobs=None) -> dict:
                 with closing(sqlite3.connect(db)) as conn, conn:
                     conn.execute('PRAGMA trusted_schema=OFF')
                     conn.execute('BEGIN IMMEDIATE')
-                    prefix = slug.casefold() + '#'
                     for table in TABLES:
                         if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name=? AND type='table'", (table,)).fetchone():
                             continue
@@ -92,6 +93,18 @@ def purge(root, db, repo, jobs=None) -> dict:
                         records += len(keys)
                     if conn.execute("SELECT 1 FROM sqlite_schema WHERE name='scan_order' AND type='table'").fetchone():
                         conn.execute('DELETE FROM scan_order WHERE repo=?', (slug,))
+
+        discussion_db = finding_discussion.database(root)
+        if discussion_db.is_file():
+            try:
+                with closing(sqlite3.connect(discussion_db)) as conn, conn:
+                    conn.execute('PRAGMA trusted_schema=OFF')
+                    conn.execute('BEGIN IMMEDIATE')
+                    keys = [key for key, in conn.execute('SELECT finding_key FROM discussions')
+                            if isinstance(key, str) and key.casefold().startswith(prefix)]
+                    conn.executemany('DELETE FROM discussions WHERE finding_key=?', [(key,) for key in keys])
+            except sqlite3.Error:
+                pass
 
         choices = target_visibility.load(config)
         kept = {name: public for name, public in choices.items() if name.casefold() != slug.casefold()}
