@@ -29,6 +29,7 @@ STEPS = {
     "preparing": {"Checking the advisory", "Investigating the tracked source", "Preparing the Git commit",
                   "Commit saved; ready to publish"},
     "proposal_ready": {"Revised from maintainer feedback"},
+    "retry_requested": {"Waiting for the patch worker to retry."},
     "revising": {"Applying maintainer feedback"},
     "revision_failed": {"The previous proposal was kept.",
                         "The revised proposal is saved, but the draft PR was not updated."},
@@ -39,7 +40,8 @@ STEPS = {
     "publishing": {"Creating the private patch branch", "Opening the private draft PR",
                    "Updating the private draft PR"},
 }
-STATUSES = {*STEPS, "proposal_ready", "pull_request_opened", "needs_review", "retryable_error"}
+STATUSES = {*STEPS, "proposal_ready", "pull_request_opened", "needs_review", "retryable_error",
+            "retry_requested"}
 PULL_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/pull/[1-9][0-9]*")
 MAX_STATE_BYTES = 64 * 1024
 

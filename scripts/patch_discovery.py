@@ -153,7 +153,7 @@ def should_start(job: dict) -> bool:
     status = job.get("status")
     if not status:
         return True
-    if status == "advisory_closed":
+    if status in ("advisory_closed", "retry_requested"):
         return True
     return status == "needs_review" and job.get("step") in (WAITING_FOR_FORK, FORK_CREATING)
 
@@ -271,8 +271,9 @@ def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bo
                 job = saved_job(directory)
                 if not should_start(job):
                     continue
-                waiting = job.get("status") == "needs_review" and job.get("step") in (
-                    WAITING_FOR_FORK, FORK_CREATING)
+                waiting = (job.get("status") == "retry_requested"
+                           or (job.get("status") == "needs_review" and job.get("step") in (
+                               WAITING_FOR_FORK, FORK_CREATING)))
                 # A fork can take a few minutes to become available, so poll
                 # faster while a request is recent instead of waiting a full
                 # discovery interval.

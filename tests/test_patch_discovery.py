@@ -2,6 +2,7 @@ import json
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -106,6 +107,18 @@ class PatchDiscoveryTest(unittest.TestCase):
         directory.mkdir()
         (directory / "job.json").write_text(json.dumps({
             "status": "needs_review", "step": patch_discovery.WAITING_FOR_FORK}))
+        result, _prepare, start, _claim = self.run_discovery()
+        self.assertEqual(result[0]["status"], "started")
+        start.assert_called_once()
+
+    def test_a_retry_request_starts_even_when_the_job_was_just_checked(self):
+        directory = patch_discovery.job_directory(self.state, self.repo, self.ghsa)
+        directory.mkdir()
+        (directory / "job.json").write_text(json.dumps({
+            "status": "retry_requested",
+            "step": "Waiting for the patch worker to retry."}))
+        key = f"{self.repo.casefold()}#{self.ghsa}"
+        (self.state / "patch-discovery.json").write_text(json.dumps({key: time.time()}))
         result, _prepare, start, _claim = self.run_discovery()
         self.assertEqual(result[0]["status"], "started")
         start.assert_called_once()

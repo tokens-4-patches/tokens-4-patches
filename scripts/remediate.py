@@ -324,6 +324,7 @@ def start_job(directory, token, model, repo, ghsa, publish):
         job = json.loads(status_file.read_text()) if status_file.is_file() else {}
 
         def save(status, step=None, **result):
+            job.pop("retry_requested_at", None)
             job.update(repo=repo, ghsa=ghsa, status=status, step=step, **result)
             temp = status_file.with_suffix(".tmp")
             temp.write_text(json.dumps(job, indent=2) + "\n")

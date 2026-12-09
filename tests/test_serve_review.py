@@ -18,6 +18,7 @@ from serve_review import make_server, patch_jobs
 import github_credential
 import model_catalog
 import model_config
+import patch_retry
 import review_records
 import review_submission
 import run_now
@@ -360,6 +361,27 @@ class FindingsReviewTest(unittest.TestCase):
         self.addCleanup(admin.shutdown)
         self.server = admin
         return {'X-Admin-Token': token, 'Content-Type': 'application/json'}
+
+    def test_a_temporary_patch_error_can_be_retried_from_the_dashboard(self):
+        root = self.db.parent
+        jobs = root / 'jobs'
+        job_path = patch_retry.job_directory(jobs, 'owner/project', 'GHSA-2345-6789-cfgh') / 'job.json'
+        job_path.parent.mkdir(parents=True)
+        job_path.write_text(json.dumps({
+            'repo': 'owner/project', 'ghsa': 'GHSA-2345-6789-cfgh',
+            'status': 'retryable_error', 'step': 'Could not complete the recorded job step.'}))
+        headers = self.start_admin(root, jobs=jobs)
+        body = json.dumps({'repo': 'owner/project', 'ghsa': 'GHSA-2345-6789-cfgh'})
+        self.assertEqual(self.request('POST', '/api/patch-retry', headers, body)[0], 200)
+        self.assertEqual(json.loads(job_path.read_text())['status'], 'retry_requested')
+        # A repeated click while the worker has not started yet is harmless.
+        self.assertEqual(self.request('POST', '/api/patch-retry', headers, body)[0], 200)
+        job_path.write_text(json.dumps({
+            'repo': 'owner/project', 'ghsa': 'GHSA-2345-6789-cfgh',
+            'status': 'pull_request_opened'}))
+        status, _, message = self.request('POST', '/api/patch-retry', headers, body)
+        self.assertEqual(status, 409)
+        self.assertIn('not waiting for a manual retry', message)
 
     def test_default_scan_model_and_model_lists_are_saved_and_read_without_network(self):
         root = self.db.parent

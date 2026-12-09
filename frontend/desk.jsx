@@ -282,13 +282,13 @@ const runStateNames = {running: 'Running', done: 'Finished', failed: 'Failed', i
 const patchStatusNames = {
   preparing: 'Preparing', publishing: 'Publishing', revising: 'Revising',
   proposal_ready: 'Proposal ready', needs_review: 'Needs review',
-  retryable_error: 'Temporary error', revision_failed: 'Revision failed',
+  retryable_error: 'Temporary error', retry_requested: 'Retry requested', revision_failed: 'Revision failed',
   pull_request_opened: 'Draft PR open', pull_request_merged: 'Merged',
   pull_request_closed: 'Closed', advisory_closed: 'Advisory closed',
 };
 const activePatch = new Set(['preparing', 'publishing', 'revising']);
 
-function PatchJobs({ jobs = [], query = "" }) {
+function PatchJobs({ jobs = [], query = "", change, busy }) {
   if (!jobs.length) return null;
   const search = query.trim().toLowerCase();
   const visible = jobs.filter(job => !search || [job.repo, job.ghsa, job.step, job.status,
@@ -306,6 +306,10 @@ function PatchJobs({ jobs = [], query = "" }) {
           <span className="patch-job-step">{job.step || patchStatusNames[job.status] || job.status}</span>
         </div>
         <div className="patch-job-meta">
+          {job.status === 'retryable_error' && <Button size="small" variant="secondary" disabled={busy}
+            onClick={() => change('/api/patch-retry', {repo: job.repo, ghsa: job.ghsa}, `Retry requested for ${job.ghsa}.`)}>
+            Retry
+          </Button>}
           {job.url && <ExternalLink href={job.url}>Draft PR</ExternalLink>}
           <Timestamp value={job.updated_at}/>
         </div>
@@ -554,7 +558,7 @@ function Records({ data, busy, change, request, message }) {
   const label = findingsPage ? 'Findings' : 'Projects';
   const detailsPanel = {expandedRowIds: expanded, onExpandedRowIdsChange: setExpanded, getContent: item => <FindingDetail key={idFor(item)} item={item} busy={busy} change={change} request={request}/>};
   return <>
-    {findingsPage && <PatchJobs jobs={data.patch_jobs} query={query}/>}
+    {findingsPage && <PatchJobs jobs={data.patch_jobs} query={query} change={change} busy={busy}/>}
     <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'}
     description={findingsPage ? 'Scan result is the CodeCome outcome after counter-analysis and validation. GitHub is the final step: submit a report, then watch the advisory and pull request. Filters and search stay in the URL so a reload or shared link keeps the same list.' : undefined}
     action={!findingsPage && <SpendTotal amount={data.total_spend_usd}/>}>

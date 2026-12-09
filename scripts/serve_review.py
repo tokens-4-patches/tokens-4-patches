@@ -36,6 +36,7 @@ import scan_request
 import scan_resume
 import target_purge
 import opencode_go_usage
+import patch_retry
 import zai_usage
 
 
@@ -46,6 +47,7 @@ SUBMISSION_ROUTES = frozenset({'/api/submission/preview', '/api/submission/send'
 WRITE_ROUTES = SUBMISSION_ROUTES | {
     '/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model',
     '/api/scan-model', '/api/provider-keys', '/api/provider-billing', '/api/report-stages', '/api/run', '/api/resume',
+    '/api/patch-retry',
 }
 API_ROUTES = WRITE_ROUTES | {'/api/inventory', '/api/models'}
 SECTIONS = {
@@ -303,12 +305,17 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 elif self.path == '/api/provider-billing':
                     providers.store_billing(data_root, body['provider'], body.get('plan'),
                                             body.get('monthly_price_usd'), body.get('monthly_tokens'))
+                elif self.path == '/api/patch-retry':
+                    result = patch_retry.request(jobs, body['repo'], body['ghsa'])
+                    return self.respond(200, json.dumps(result).encode(), 'application/json')
                 elif self.path == '/api/visibility':
                     set_public(config, body['repo'], body['public'])
                 else:
                     set_decision(data_root, db_path, body['repo'], body['id'], body['decision'])
             except run_now.StartError as exc:
                 return self.respond(exc.status, str(exc).encode(), 'text/plain')
+            except patch_retry.RetryError as exc:
+                return self.respond(409, str(exc).encode(), 'text/plain')
             except (target_purge.PurgeError, scan_request.RequestError) as exc:
                 return self.respond(409, str(exc).encode(), 'text/plain')
             except (KeyError, TypeError, ValueError):
