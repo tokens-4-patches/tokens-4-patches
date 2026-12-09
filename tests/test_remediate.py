@@ -175,6 +175,18 @@ class RemediationTest(unittest.TestCase):
         self.assertIs(remediate.model_provider("openrouter/auto"), providers.PROVIDERS["openrouter"])
         self.assertIs(remediate.model_provider("zai-coding-plan/glm-5.4"), providers.PROVIDERS["zai-coding-plan"])
 
+    def test_status_updates_use_the_unscoped_github_api(self):
+        captured = {}
+
+        def post_status(token, repo, ghsa, event, text, *, api=None, **options):
+            captured["api"] = api or remediate.github_rate.api_json
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(remediate.patch_messages, "post_status", side_effect=post_status):
+            remediate.notify_status("token", Path(tmp), {"repo": self.repo, "ghsa": self.ghsa},
+                                    "started", "Working.")
+        self.assertIs(captured["api"], remediate.github_rate.api_json)
+
     def test_the_worker_passes_the_key_of_the_models_provider(self):
         built_in = "openrouter/deepseek/deepseek-v4.1-flash-1017"
         cases = (([], {"OPENROUTER_API_KEY": "router-secret"}, built_in, "router-secret"),

@@ -292,7 +292,7 @@ def publish_revision(directory, job, save, token, repo, ghsa, edits, meta=None):
 def notify_status(token, directory, job, event, text):
     try:
         patch_messages.post_status(token, job["repo"], job["ghsa"], event, text,
-                                   api=github, state=directory.parent)
+                                   api=github_rate.api_json, state=directory.parent)
     except urllib.error.HTTPError as exc:
         exc.close()
     except (OSError, ValueError):
