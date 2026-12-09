@@ -176,7 +176,7 @@ body { margin: 0; }
   grid-template-columns: minmax(0, 1.5fr) minmax(20rem, 1fr);
   align-items: start;
   gap: var(--ax-space-24) var(--ax-space-32);
-  max-width: 64rem;
+  max-width: 80rem;
   margin-top: var(--ax-space-48);
 }
 .limits-groups { display: grid; gap: var(--ax-space-24); min-width: 0; }
