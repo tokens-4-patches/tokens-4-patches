@@ -1,3 +1,4 @@
+import fcntl
 import json
 import sys
 import tempfile
@@ -42,6 +43,16 @@ class ScanResumeTest(unittest.TestCase):
     def test_resumes_workspace_preparation_from_the_start(self):
         self.add_run([{'ts': '2026-02-01T10:00:01Z', 'phase': '', 'state': 'running', 'exit': 0}])
         self.assertEqual(list(scan_resume.interrupted(self.root)), [('owner/project', '1 2 3 4')])
+
+    def test_explicit_resume_includes_an_interruption_superseded_by_a_cycle(self):
+        self.cycle_ended_at(1769943720)   # 2026-02-01T10:22:00Z
+        self.add_run([{'ts': '2026-02-01T10:02:00Z', 'phase': '3', 'state': 'running', 'exit': 0}])
+        self.assertEqual(list(scan_resume.interrupted(self.root)), [])
+        with (self.root / 'state/loop.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(scan_resume.queue(self.root, 'owner/project'), ('owner/project', '3 4', True))
+        marker = self.root / 'state/run-now/owner%2Fproject'
+        self.assertEqual(marker.read_text().splitlines(), ['owner/project', 'phases=3 4', 'resume=1'])
 
 
 if __name__ == '__main__':

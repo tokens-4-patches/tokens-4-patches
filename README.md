@@ -98,7 +98,7 @@ Phases 4–6 cost the most, so start with phases 1–3 or a long interval to mea
 
 If the scanner service cannot reach Docker, run `sudo bash bootstrap/docker_access.sh` on the host; it gives the operator socket access without restarting the user session.
 
-If a restart interrupts a run, **Resume from phase N** in **Run details** continues from the interrupted phase with its saved selection. The scanner also queues interruptions since the last completed cycle automatically when it starts with automatic scanning enabled.
+If a restart interrupts a run, **Resume from phase N** in **Run details** continues from the interrupted phase with its saved selection, even after a later cycle completed. When the scanner starts with automatic scanning enabled, it only auto-queues interruptions since the last completed cycle; older ones stay available through that action.
 
 ## Review and submit findings
 

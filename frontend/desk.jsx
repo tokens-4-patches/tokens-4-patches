@@ -475,14 +475,13 @@ function RunDetails({ row, queued, busy, change, close }) {
   const currentIndex = stages.findIndex(stage => stage.key === current);
   const activeStep = run && stages.length > 0 && !(run.state === 'done' && !run.running)
     ? Math.max(1, currentIndex + 1) : stages.length + 1;
-  const [confirm, confirmDialog] = useConfirmDialog();
+  const start = resumePoint(run);
+  const canResume = run?.state === 'interrupted' && !queued;
+  const [confirming, setConfirming] = useState(false);
   async function resume() {
-    const start = resumePoint(run);
-    if (await confirm({title: `Resume ${row.repo}?`, description: `The scanner continues from ${start} with the phases saved for this target.`,
-      confirmLabel: 'Resume run'})
-        && await change('/api/resume', {repo: row.repo}, `${row.repo} queued to resume from ${start}.`)) close();
+    if (await change('/api/resume', {repo: row.repo}, `${row.repo} queued to resume from ${start}.`)) close();
   }
-  return <>{confirmDialog}<Dialog open onOpenChange={open => {if (!open) close();}}>
+  return <Dialog open onOpenChange={open => {if (!open) close();}}>
     <Dialog.Popup width="large">
       <Dialog.Header>
         <Dialog.Title>Run activity for {row.repo}</Dialog.Title>
@@ -510,13 +509,18 @@ function RunDetails({ row, queued, busy, change, close }) {
             })}
           </WorkingStepper>
         </> : <BodyShort>No scan stage has been recorded for this target yet. Start it with Run now, or wait for the scanner.</BodyShort>}
+        {confirming && canResume && <BodyShort>Resume {row.repo} from {start}? The scanner uses the phases saved for this target.</BodyShort>}
       </div></Dialog.Body>
-      {run?.state === 'interrupted' && <Dialog.Footer>
-        <Button loading={busy} disabled={busy} onClick={resume}>
-          {run.phase ? `Resume from phase ${run.phase}` : 'Resume interrupted run'}</Button>
+      {canResume && <Dialog.Footer>
+        {confirming ? <>
+          <Button variant="secondary" disabled={busy} onClick={() => setConfirming(false)}>Cancel</Button>
+          <Button loading={busy} disabled={busy} onClick={resume}>Resume run</Button>
+        </> : <Button disabled={busy} onClick={() => setConfirming(true)}>
+          {run.phase ? `Resume from phase ${run.phase}` : 'Resume interrupted run'}
+        </Button>}
       </Dialog.Footer>}
     </Dialog.Popup>
-  </Dialog></>;
+  </Dialog>;
 }
 
 function deletionSummary(repo, result) {
@@ -624,7 +628,7 @@ function Records({ data, busy, change, request, message }) {
           <ActionMenu.Content align="end">
             {(r.run || r.running || data.queued?.includes(r.repo)) && <ActionMenu.Item onSelect={() => setInspecting(r.repo)}>Run details</ActionMenu.Item>}
             {removed ? <ActionMenu.Item variant="danger" onSelect={() => startDelete(r.repo)}>Delete permanently</ActionMenu.Item> : <>
-              {r.run?.state === 'interrupted' && <ActionMenu.Item onSelect={() => resumeInterrupted(r)}>Resume interrupted run</ActionMenu.Item>}
+              {r.run?.state === 'interrupted' && !data.queued?.includes(r.repo) && <ActionMenu.Item onSelect={() => resumeInterrupted(r)}>Resume interrupted run</ActionMenu.Item>}
               <ActionMenu.Item onSelect={() => setEditing(r.repo)}>Overrides</ActionMenu.Item>
               <ActionMenu.Item variant="danger" onSelect={async () => {
                 if (await confirm({title: `Remove ${r.repo}?`, description: 'Saved findings and settings are kept. You can restore the target later.',

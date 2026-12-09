@@ -38,8 +38,13 @@ def _last_completed_cycle(root):
     return value if type(value) is int and value > 0 else None
 
 
-def interrupted(data_root):
-    """Yield (pool repo, phases) for interrupted scans, in pool order."""
+def interrupted(data_root, include_superseded=False):
+    """Yield (pool repo, phases) for interrupted scans, in pool order.
+
+    Automatic resumption skips runs that a later completed cycle superseded.
+    An explicit Resume action passes ``include_superseded`` so an older
+    interruption can still be continued after the scheduler moved on.
+    """
     root = Path(data_root)
     config = root / 'config'
     try:
@@ -52,7 +57,7 @@ def interrupted(data_root):
     overrides = scan_config.load(config / 'scan-overrides.json')
     progress = run_status.progress(root / 'runs')
     by_name = {name.casefold(): name for name in pool}
-    last_cycle = _last_completed_cycle(root)
+    last_cycle = None if include_superseded else _last_completed_cycle(root)
     for repo, run in sorted(progress.items()):
         if run.get('state') != 'interrupted':
             continue
@@ -79,7 +84,7 @@ def queue(data_root, repo):
         wanted = repo_config.normalize(repo)
     except (AttributeError, ValueError):
         raise scan_request.RequestError('Enter owner/name.') from None
-    for matching, phases in interrupted(data_root):
+    for matching, phases in interrupted(data_root, include_superseded=True):
         if matching.casefold() == wanted.casefold():
             added = scan_request.request(Path(data_root) / 'state', Path(data_root) / 'config/repos.txt',
                                          matching, phases, resume=True)
