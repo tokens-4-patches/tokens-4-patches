@@ -9,6 +9,7 @@ import argparse
 import fcntl
 import json
 import os
+import sys
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,6 +19,7 @@ from collect_status import read_json, runner_lock_held
 from repo_config import normalize, parse
 import providers
 import scan_order
+from snapshot_cache import SnapshotCache
 from spend import DEFAULT_DB, combined_spend, total_project_spend, usage_history
 import target_visibility
 
@@ -188,12 +190,15 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def __init__(self, *args, runs_dir: Path, spend_db: Path = DEFAULT_DB,
-                 config: Path = DEFAULT_CONFIG, state: Path | None = None, jobs: Path | None = None, **kwargs):
+                 config: Path = DEFAULT_CONFIG, state: Path | None = None, jobs: Path | None = None,
+                 status_cache=None, usage_cache=None, **kwargs):
         self.runs_dir = runs_dir
         self.spend_db = spend_db
         self.config = config
         self.state = state
         self.jobs = jobs
+        self.status_cache = status_cache
+        self.usage_cache = usage_cache
         super().__init__(*args, **kwargs)
 
     def log_message(self, fmt: str, *args) -> None:  # quieter logs
@@ -206,9 +211,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        try:
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
 
     def do_HEAD(self) -> None:  # noqa: N802
         self.do_GET()
@@ -217,14 +225,18 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(urlparse(self.path).path)
 
         if path in ("/status.json", "/status"):
-            payload = public_status(self.runs_dir, self.spend_db, self.config, self.state, self.jobs)
-            body = json.dumps(payload).encode()
+            def build():
+                payload = public_status(self.runs_dir, self.spend_db, self.config, self.state, self.jobs)
+                return json.dumps(payload).encode()
+            body = self.status_cache.get(build) if self.status_cache is not None else build()
             self._send(200, body, "application/json; charset=utf-8")
             return
 
         if path == "/usage.json":
-            payload = usage_status(self.runs_dir, self.spend_db, self.state, self.jobs)
-            body = json.dumps(payload).encode()
+            def build():
+                payload = usage_status(self.runs_dir, self.spend_db, self.state, self.jobs)
+                return json.dumps(payload).encode()
+            body = self.usage_cache.get(build) if self.usage_cache is not None else build()
             self._send(200, body, "application/json; charset=utf-8")
             return
 
@@ -246,6 +258,16 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, target.read_bytes(), ctype, "no-cache")
 
 
+class StatusServer(ThreadingHTTPServer):
+    """Threaded server that treats a client hanging up as ordinary traffic."""
+
+    def handle_error(self, request, client_address):
+        error = sys.exc_info()[1]
+        if isinstance(error, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def main() -> None:
     from service_ready import notify_listening
 
@@ -261,8 +283,9 @@ def main() -> None:
 
     handler = partial(Handler, runs_dir=Path(args.runs).resolve(),
                       config=Path(args.config).resolve(), spend_db=Path(args.spend_db).resolve(),
-                      state=Path(args.state).resolve(), jobs=args.jobs)
-    httpd = ThreadingHTTPServer((args.host, args.port), handler)
+                      state=Path(args.state).resolve(), jobs=args.jobs,
+                      status_cache=SnapshotCache(2.0), usage_cache=SnapshotCache(2.0))
+    httpd = StatusServer((args.host, args.port), handler)
     print(f"status page on http://{args.host}:{args.port}/ (runs={args.runs})", flush=True)
     notify_listening(httpd)
     try:

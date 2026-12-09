@@ -14,6 +14,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from snapshot_cache import SnapshotCache
 from serve_review import make_server, patch_jobs
 import github_credential
 import model_catalog
@@ -304,7 +305,8 @@ class FindingsReviewTest(unittest.TestCase):
             {'ts': '2026-02-01T10:01:01Z', 'phase': '2', 'state': 'running', 'exit': 0},
         ]
         (work / 'events.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
-        headers = self.start_admin(root)
+        # This test changes a lock outside the HTTP write routes, so read live.
+        headers = self.start_admin(root, inventory_ttl=0)
 
         with (work / '.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -789,6 +791,57 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertIn('project pool', page)
         self.assertEqual(self.request('POST', '/api/run', headers, json.dumps({'repo': 'bad'}))[0], 409)
+
+
+class SnapshotCacheTest(unittest.TestCase):
+    def test_concurrent_readers_share_one_build(self):
+        cache = SnapshotCache(ttl=30)
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+        results = []
+
+        def load():
+            calls.append(1)
+            started.set()
+            release.wait(2)
+            return b'payload'
+
+        first = threading.Thread(target=lambda: results.append(cache.get(load)))
+        first.start()
+        self.assertTrue(started.wait(2))
+        waiting = [threading.Thread(target=lambda: results.append(cache.get(load))) for _ in range(4)]
+        for thread in waiting:
+            thread.start()
+        release.set()
+        for thread in [first, *waiting]:
+            thread.join(2)
+        self.assertEqual(results, [b'payload'] * 5)
+        self.assertEqual(calls, [1])
+
+    def test_value_is_reused_until_it_expires_or_is_invalidated(self):
+        clock = [0.0]
+        cache = SnapshotCache(ttl=5)
+        values = iter((b'one', b'two'))
+        with patch('snapshot_cache.monotonic', side_effect=lambda: clock[0]):
+            self.assertEqual(cache.get(lambda: next(values)), b'one')
+            clock[0] = 4.9
+            self.assertEqual(cache.get(lambda: next(values)), b'one')
+            cache.invalidate()
+            self.assertEqual(cache.get(lambda: next(values)), b'two')
+
+    def test_zero_ttl_always_rebuilds(self):
+        cache = SnapshotCache(ttl=0)
+        calls = []
+        self.assertEqual(cache.get(lambda: calls.append(1) or b'one'), b'one')
+        self.assertEqual(cache.get(lambda: calls.append(2) or b'two'), b'two')
+        self.assertEqual(calls, [1, 2])
+
+    def test_a_failed_build_is_not_cached(self):
+        cache = SnapshotCache(ttl=30)
+        with self.assertRaises(ValueError):
+            cache.get(lambda: (_ for _ in ()).throw(ValueError('unavailable')))
+        self.assertEqual(cache.get(lambda: b'payload'), b'payload')
 
 
 if __name__ == '__main__':

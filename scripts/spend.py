@@ -223,27 +223,45 @@ def _cost(provider: str, recorded, usage: dict[str, int], billing=None,
 
 
 def _rows(db: Path, workspaces: dict[str, str]):
-    """Return (workspace repo, message object) for assistant messages."""
+    """Return (workspace repo, message object) for assistant messages.
+
+    Only sessions inside a tracked workspace can contribute spend, so resolve
+    each session directory once and then load just those sessions' messages.
+    The usage database grows with every run; reading and parsing all of it made
+    each dashboard refresh slower as targets accumulated.
+    """
+    if not workspaces:
+        return []
     uri = f"file:{quote(str(db.resolve()), safe='/')}?mode=ro"
     result = []
     with closing(sqlite3.connect(uri, uri=True, timeout=1)) as conn:
-        for directory, raw in conn.execute(
-                "SELECT session.directory, message.data FROM message "
-                "JOIN session ON message.session_id = session.id"):
-            if not isinstance(directory, str):
+        resolved = {}
+        sessions = {}
+        for session_id, directory in conn.execute("SELECT id, directory FROM session"):
+            if not isinstance(session_id, str) or not isinstance(directory, str):
                 continue
-            repo = workspaces.get(str(Path(directory).resolve()))
-            if repo is None:
-                continue
-            try:
-                data = json.loads(raw)
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(data, dict) or data.get('role') != 'assistant':
-                continue
-            if data.get('providerID') not in BILLED_PROVIDERS:
-                continue
-            result.append((repo, data))
+            if directory not in resolved:
+                resolved[directory] = workspaces.get(str(Path(directory).resolve()))
+            repo = resolved[directory]
+            if repo is not None:
+                sessions[session_id] = repo
+        ids = list(sessions)
+        # Keep the IN list well below SQLite's bound-variable limit.
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            for session_id, raw in conn.execute(
+                    "SELECT session_id, data FROM message WHERE session_id IN (%s)"
+                    % ','.join('?' * len(chunk)), chunk):
+                try:
+                    data = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(data, dict) or data.get('role') != 'assistant':
+                    continue
+                provider = data.get('providerID')
+                if not isinstance(provider, str) or provider not in BILLED_PROVIDERS:
+                    continue
+                result.append((sessions[session_id], data))
     return result
 
 

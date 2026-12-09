@@ -8,6 +8,7 @@ import logging
 import os
 import secrets
 import sqlite3
+import sys
 import tempfile
 import threading
 from contextlib import closing
@@ -38,6 +39,7 @@ import target_purge
 import opencode_go_usage
 import patch_retry
 import zai_usage
+from snapshot_cache import SnapshotCache
 
 
 ASSETS = Path(__file__).resolve().parents[1] / 'review'
@@ -200,12 +202,24 @@ def admin_token():
     return token
 
 
-def make_server(db_path=None, port=8766, review_host=None, data_root=None, token=None, jobs=None, catalog=None):
+class ReviewServer(ThreadingHTTPServer):
+    """Threaded server that treats a client hanging up as ordinary traffic."""
+
+    def handle_error(self, request, client_address):
+        error = sys.exc_info()[1]
+        if isinstance(error, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def make_server(db_path=None, port=8766, review_host=None, data_root=None, token=None, jobs=None, catalog=None,
+                inventory_ttl=3.0):
     template = Template((ASSETS / 'index.html').read_text(encoding='utf-8'))
     stylesheet = (ASSETS / 'review.css').read_bytes()
     admin_page = Template((ASSETS / 'admin.html').read_text())
     admin_script = (ASSETS / 'desk.js').read_bytes()
     admin_css = (ASSETS / 'desk.css').read_bytes()
+    inventory_cache = SnapshotCache(inventory_ttl)
 
     class Handler(BaseHTTPRequestHandler):
         def parse_request(self):
@@ -226,6 +240,9 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                         path if path in API_ROUTES else 'unknown', code, (monotonic() - self.started_at) * 1000)
 
         def respond(self, status, body, media_type):
+            if self.command == 'POST' and status < 400:
+                # A successful change must be visible to the next inventory read.
+                inventory_cache.invalidate()
             self.send_response(status)
             self.send_header('X-Request-ID', self.request_id)
             self.send_header('Content-Type', media_type)
@@ -234,9 +251,14 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'no-referrer')
             self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; font-src 'self' data:; script-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
-            self.end_headers()
-            if self.command != 'HEAD':
-                self.wfile.write(body)
+            try:
+                self.end_headers()
+                if self.command != 'HEAD':
+                    self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                # The browser or proxy abandoned a slow response. Both peers
+                # already know; do not turn a normal disconnect into a traceback.
+                self.close_connection = True
 
         def valid_host(self):
             hosts = self.headers.get_all('Host', [])
@@ -343,7 +365,8 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
             if path == '/api/inventory' and data_root is not None:
                 if not self.authorized():
                     return
-                try:
+
+                def build():
                     records = inventory(data_root, db_path, jobs)
                     try:
                         stages = report_stages.profile(data_root / 'config')
@@ -368,7 +391,10 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     records['providers'] = providers.status(data_root)
                     records['provider_billing'] = providers.billing(data_root)
                     records['patch_jobs'] = patch_jobs(jobs)
-                    payload = json.dumps(records).encode()
+                    return json.dumps(records).encode()
+
+                try:
+                    payload = inventory_cache.get(build)
                 except (OSError, ValueError, sqlite3.Error):
                     return self.respond(503, b'Could not read the saved projects and findings.', 'text/plain')
                 self.respond(200, payload, 'application/json')
@@ -409,7 +435,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
 
         do_HEAD = do_GET
 
-    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server = ReviewServer(('127.0.0.1', port), Handler)
     server.allowed_hosts = {f'{host}:{server.server_port}' for host in ('127.0.0.1', 'localhost')}
     if review_host:
         server.allowed_hosts.add(review_host)

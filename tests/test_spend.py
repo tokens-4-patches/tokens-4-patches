@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import spend
@@ -79,6 +80,23 @@ class SpendTest(unittest.TestCase):
         # credits and $18. Go: DeepSeek list value against the $100 allowance
         # and $10 plan fee. Plus the OpenRouter recorded cost.
         self.assertAlmostEqual(usage['owner/project']['estimated_usd'], 0.5002151646)
+        self.assertEqual(usage['owner/project']['tokens'], 9000)
+
+    def test_no_tracked_workspace_does_not_scan_the_usage_database(self):
+        with patch('spend.sqlite3.connect', side_effect=AssertionError('must not query')):
+            self.assertEqual(spend.project_usage(self.db, {}), {})
+
+    def test_sessions_outside_the_workspace_are_not_attributed(self):
+        other = (self.root / 'unrelated').resolve()
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute('INSERT INTO session VALUES (?, ?)', ('other', str(other)))
+            conn.execute('INSERT INTO message VALUES (?, ?, ?)', ('unrelated', 'other', json.dumps({
+                'role': 'assistant', 'providerID': 'openrouter', 'modelID': 'vendor/other',
+                'cost': 500, 'tokens': {'total': 1, 'input': 1},
+                'time': {'created': 1796471364000}, 'secret': 'do not expose',
+            })))
+        usage = spend.project_usage(self.db, self.workspaces)
+        self.assertAlmostEqual(usage['owner/project']['estimated_usd'], 0.504404)
         self.assertEqual(usage['owner/project']['tokens'], 9000)
 
     def test_usage_history_has_models_and_tokens_without_paths_or_messages(self):

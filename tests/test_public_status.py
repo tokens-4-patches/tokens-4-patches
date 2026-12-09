@@ -9,11 +9,13 @@ from functools import partial
 from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from serve_status import Handler, public_status  # noqa: E402
+from snapshot_cache import SnapshotCache  # noqa: E402
 
 UNAVAILABLE = {"status": "unavailable", "next_run": None, "queue": None}
 
@@ -231,6 +233,25 @@ class PublicStatusTest(unittest.TestCase):
                     with urlopen(f"http://127.0.0.1:{server.server_port}/{endpoint}") as response:
                         self.assertEqual(json.load(response), {"running": ["acme/active"],
                                                                 "pool": ["acme/active", "acme/new"], "spend_usd": [], "total_spend_usd": 0.0, "cycle": UNAVAILABLE})
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_repeated_status_readers_share_one_build(self) -> None:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), partial(
+            Handler, runs_dir=self.runs, spend_db=self.db, config=self.config,
+            status_cache=SnapshotCache(30)))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch("serve_status.public_status", wraps=public_status) as build:
+                with urlopen(f"http://127.0.0.1:{server.server_port}/status.json") as response:
+                    first = response.read()
+                with urlopen(f"http://127.0.0.1:{server.server_port}/status.json") as response:
+                    second = response.read()
+            self.assertEqual(first, second)
+            self.assertEqual(build.call_count, 1)
         finally:
             server.shutdown()
             server.server_close()

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ActionMenu, Alert, BodyShort, Button, Dialog, ExpansionCard, Heading, Link, Pagination, ProgressBar, Select, Switch, TextField } from '@navikt/ds-react';
 import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
@@ -743,6 +743,8 @@ function Desk() {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
+  const latest = useRef(null);
+  latest.current = data;
   function lock() {
     forgetToken();
     setData(null); setMessage(null); setPassword('');
@@ -773,17 +775,44 @@ function Desk() {
   useEffect(() => {if (storedToken()) refresh();}, []);
   useEffect(() => {
     if (!data || busy) return;
-    const active = data.queued?.length || data.projects?.some(p => p.running)
-      || data.patch_jobs?.some(job => activePatch.has(job.status));
-    async function poll() {
-      try {setData(await request('/api/inventory'));}
-      catch (error) {setMessage({error: true, text: error.message});}
+    let stopped = false;
+    let timer = null;
+    let controller = null;
+    function running(current) {
+      return Boolean(current && (current.queued?.length || current.projects?.some(project => project.running)
+        || current.patch_jobs?.some(job => activePatch.has(job.status))));
     }
-    const timer = setInterval(poll, active ? 3000 : 15000);
-    const onVisible = () => {if (document.visibilityState === 'visible') poll();};
+    function schedule(current) {
+      timer = setTimeout(poll, running(current) ? 5000 : 30000);
+    }
+    async function poll() {
+      if (stopped) return;
+      controller = new AbortController();
+      let current = latest.current;
+      try {
+        current = await request('/api/inventory', undefined, controller.signal);
+        if (!stopped) setData(current);
+      } catch (error) {
+        if (error.name !== 'AbortError') setMessage({error: true, text: error.message});
+      } finally {
+        controller = null;
+        if (!stopped) schedule(current);
+      }
+    }
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || controller) return;
+      clearTimeout(timer);
+      poll();
+    };
+    schedule(data);
     document.addEventListener('visibilitychange', onVisible);
-    return () => {clearInterval(timer); document.removeEventListener('visibilitychange', onVisible);};
-  }, [data, busy]);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      controller?.abort();
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [busy, Boolean(data)]);
   function unlock(event) {
     event.preventDefault(); rememberToken(password.trim()); setPassword(''); refresh();
   }
