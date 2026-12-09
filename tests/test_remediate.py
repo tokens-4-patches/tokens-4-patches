@@ -42,6 +42,35 @@ class RemediationTest(unittest.TestCase):
                 remediate.run(Path("."), {}, lambda *args: None, "token", "key", "model", self.repo, self.ghsa, True)
         propose.assert_not_called()
 
+    def test_an_accepted_report_without_a_fork_can_be_started(self):
+        response = {"ghsa_id": self.ghsa, "state": "draft", "submission": {"accepted": True},
+                    "private_fork": None}
+        with patch.object(remediate, "github", return_value=response):
+            _data, fork = remediate.advisory_ready("token", self.repo, self.ghsa)
+            self.assertIsNone(fork)
+            with self.assertRaisesRegex(patch_agent.NeedsReview, "temporary private fork"):
+                remediate.advisory("token", self.repo, self.ghsa)
+
+    def test_creating_the_temporary_private_fork_uses_the_advisory_fork_endpoint(self):
+        calls = []
+
+        def fake_github(token, repo, endpoint, payload=None, method=None):
+            calls.append((repo, endpoint, payload, method))
+            return {}
+
+        with patch.object(remediate, "github", side_effect=fake_github):
+            remediate.request_fork("token", self.repo, self.ghsa)
+        self.assertEqual(calls, [(self.repo, f"/security-advisories/{self.ghsa}/forks", None, "POST")])
+
+    def test_verifying_the_fork_checks_the_repository_metadata(self):
+        fork = {"name": self.fork, "id": 42}
+        for metadata, expected in (({"id": 42, "private": True}, True),
+                                   ({"id": 7, "private": True}, False),
+                                   ({"id": 42, "private": False}, False),
+                                   ([], False)):
+            with self.subTest(metadata=metadata), patch.object(remediate, "github", return_value=metadata):
+                self.assertIs(remediate.verify_fork("token", fork), expected)
+
     def test_lost_pr_response_is_reconciled_without_duplicate_writes(self):
         parent, commit = "a" * 40, "b" * 40
         advisory = {"ghsa_id": self.ghsa, "state": "draft", "submission": {"accepted": True},

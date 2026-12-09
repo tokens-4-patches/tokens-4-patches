@@ -28,6 +28,8 @@ SECTIONS = {"Summary", "Target context", "Affected code", "Root cause analysis",
 CREDIT_TYPES = frozenset({"analyst", "finder", "reporter", "coordinator", "remediation_developer",
                           "remediation_reviewer", "remediation_verifier", "tool", "sponsor", "other"})
 TITLE = "Proposed security fix"
+WAITING_FOR_FORK = "The report needs to be accepted and have a separate temporary private fork."
+FORK_CREATING = "The temporary private fork is being created."
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -49,16 +51,53 @@ def object_id(value):
     return value
 
 
-def advisory(token, repo, ghsa):
-    data = github(token, repo, f"/security-advisories/{ghsa}")
-    submission = data.get("submission") or {}
+def fork_details(data, repo):
+    """The advisory's validated temporary private fork, or None."""
     fork = data.get("private_fork") or {}
     name, fork_id = fork.get("full_name"), fork.get("id")
-    if (data.get("ghsa_id") != ghsa or data.get("state") != "draft" or submission.get("accepted") is not True
-            or fork.get("private") is not True or not repository(name) or name.casefold() == repo.casefold()
-            or type(fork_id) is not int or fork_id <= 0):
-        raise patch_agent.NeedsReview("The report needs to be accepted and have a separate temporary private fork.")
-    return data, {"name": name, "id": fork_id}
+    if (fork.get("private") is True and repository(name) and name.casefold() != repo.casefold()
+            and type(fork_id) is int and fork_id > 0):
+        return {"name": name, "id": fork_id}
+    return None
+
+
+def advisory_ready(token, repo, ghsa):
+    """Fetch an accepted draft advisory and its fork, which may not exist yet.
+
+    The reporter of a privately reported vulnerability can create the
+    temporary private fork once the report is accepted, so a missing fork is
+    not an error here. Callers that need one use ``advisory`` instead.
+    """
+    data = github(token, repo, f"/security-advisories/{ghsa}")
+    submission = data.get("submission") if isinstance(data, dict) else None
+    if (not isinstance(data, dict) or data.get("ghsa_id") != ghsa or data.get("state") != "draft"
+            or not isinstance(submission, dict) or submission.get("accepted") is not True):
+        raise patch_agent.NeedsReview(WAITING_FOR_FORK)
+    return data, fork_details(data, repo)
+
+
+def request_fork(token, repo, ghsa):
+    """Ask GitHub to create the advisory's temporary private fork.
+
+    Forking is asynchronous, so the caller polls the advisory until the new
+    fork appears. GitHub allows the reporter of an accepted private report to
+    create it while they remain a collaborator on the advisory.
+    """
+    github(token, repo, f"/security-advisories/{ghsa}/forks", method="POST")
+
+
+def verify_fork(token, fork):
+    """Whether GitHub already exposes the temporary fork's repository."""
+    metadata = github(token, fork["name"], "")
+    return (isinstance(metadata, dict) and metadata.get("id") == fork["id"]
+            and metadata.get("private") is True)
+
+
+def advisory(token, repo, ghsa):
+    data, fork = advisory_ready(token, repo, ghsa)
+    if fork is None:
+        raise patch_agent.NeedsReview(WAITING_FOR_FORK)
+    return data, fork
 
 
 def bot_login(token):

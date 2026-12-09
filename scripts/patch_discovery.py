@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Start patch jobs for accepted advisories that have a temporary private fork.
+"""Start patch jobs for accepted advisories, creating their private fork.
 
 The scanner already keeps the submitted advisory ID on each finding. This
 worker reads that saved state, checks active pool targets, and lets GitHub
-confirm that the report was accepted and a private fork exists. It then runs
+confirm that the report was accepted. It starts the advisory's temporary
+private fork when one is missing, waits for the asynchronous fork, then runs
 the same remediate/start path as the CLI, publishing a draft PR by default.
 """
 from __future__ import annotations
@@ -29,8 +30,11 @@ from review_records import ledger, saved_findings
 from target_visibility import atomic_text
 
 MAX_JOB = 64 * 1024
-WAITING_FOR_FORK = "The report needs to be accepted and have a separate temporary private fork."
+WAITING_FOR_FORK = remediate.WAITING_FOR_FORK
+FORK_CREATING = remediate.FORK_CREATING
 CHECK_SECONDS = 300
+FORK_POLL_SECONDS = 120
+FORK_REQUEST_SECONDS = 10 * 60
 CREDIT_SECONDS = 6 * 3600
 LOW_WATER = 200
 
@@ -113,6 +117,25 @@ def save_credits(state: Path, credits: dict[str, float]) -> None:
     atomic_text(credit_path(state), json.dumps(credits, indent=2, sort_keys=True) + "\n")
 
 
+def fork_path(state: Path) -> Path:
+    return state / "patch-forks.json"
+
+
+def load_forks(state: Path) -> dict[str, float]:
+    try:
+        data = json.loads(fork_path(state).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: value for key, value in data.items()
+            if isinstance(key, str) and isinstance(value, (int, float)) and value >= 0}
+
+
+def save_forks(state: Path, forks: dict[str, float]) -> None:
+    atomic_text(fork_path(state), json.dumps(forks, indent=2, sort_keys=True) + "\n")
+
+
 def saved_job(directory: Path) -> dict:
     try:
         with (directory / "job.json").open("rb") as source:
@@ -132,21 +155,62 @@ def should_start(job: dict) -> bool:
         return True
     if status == "advisory_closed":
         return True
-    return status == "needs_review" and job.get("step") == WAITING_FOR_FORK
+    return status == "needs_review" and job.get("step") in (WAITING_FOR_FORK, FORK_CREATING)
 
 
-def eligible(token: str, repo: str, ghsa: str) -> tuple[bool, str]:
+def prepare(token: str, repo: str, ghsa: str, *, create_fork: bool,
+            forks: dict[str, float], now: float) -> tuple[bool, str, bool]:
+    """Check an advisory and start its temporary private fork when possible.
+
+    Returns ``(ready, reason, requested)``. ``ready`` means the accepted
+    advisory has a separate private fork, ``requested`` means this call asked
+    GitHub to create one, and ``reason`` explains a not-ready result.
+    """
     try:
-        remediate.advisory(token, repo, ghsa)
+        _, fork = remediate.advisory_ready(token, repo, ghsa)
     except patch_agent.NeedsReview as exc:
-        return False, str(exc)
+        return False, str(exc), False
     except urllib.error.HTTPError as exc:
         reason = "rate_limited" if github_rate.limited(exc.headers) else f"GitHub returned HTTP {exc.code}."
         exc.close()
-        return False, reason
+        return False, reason, False
     except (OSError, ValueError):
-        return False, "The advisory could not be checked."
-    return True, ""
+        return False, "The advisory could not be checked.", False
+    if fork is not None:
+        # GitHub can list the advisory's fork before the repository itself is
+        # ready, so only start once its metadata is visible to the worker.
+        try:
+            if remediate.verify_fork(token, fork):
+                return True, "", False
+        except urllib.error.HTTPError as exc:
+            reason = "rate_limited" if github_rate.limited(exc.headers) else None
+            code = exc.code
+            exc.close()
+            if reason:
+                return False, reason, False
+            if code not in (403, 404):
+                return False, f"GitHub returned HTTP {code}.", False
+        except (OSError, ValueError):
+            pass
+        return False, FORK_CREATING, False
+    if not create_fork:
+        return False, WAITING_FOR_FORK, False
+    key = f"{repo.casefold()}#{ghsa}"
+    # Forking is asynchronous and GitHub may reject a repeated request, so
+    # record every attempt before making it and poll the advisory meanwhile.
+    if now - forks.get(key, 0) < FORK_REQUEST_SECONDS:
+        return False, FORK_CREATING, False
+    forks[key] = now
+    try:
+        remediate.request_fork(token, repo, ghsa)
+    except urllib.error.HTTPError as exc:
+        reason = ("rate_limited" if github_rate.limited(exc.headers) else
+                  f"GitHub returned HTTP {exc.code} while creating the temporary private fork.")
+        exc.close()
+        return False, reason, True
+    except (OSError, ValueError):
+        return False, "The temporary private fork could not be created.", True
+    return False, FORK_CREATING, True
 
 
 def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bool = False,
@@ -176,7 +240,8 @@ def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bo
                          "remaining": remaining}]
         cursor = load_cursor(state)
         credits = load_credits(state)
-        changed = credits_changed = False
+        forks = load_forks(state)
+        changed = credits_changed = forks_changed = False
         results = []
         items = candidates(data_root)
         login = None
@@ -187,9 +252,10 @@ def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bo
                 login = remediate.bot_login(token)
             except (urllib.error.HTTPError, OSError, ValueError):
                 login = None
+        started = requested_forks = 0
         try:
             for repo, ghsa in items:
-                if sum(result["status"] in ("started", "would_start") for result in results) >= limit:
+                if started >= limit or requested_forks >= 1:
                     break
                 key = f"{repo.casefold()}#{ghsa}"
                 # Watching an advisory includes claiming its credit. Keep a
@@ -205,27 +271,41 @@ def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bo
                 job = saved_job(directory)
                 if not should_start(job):
                     continue
-                waiting = job.get("status") == "needs_review" and job.get("step") == WAITING_FOR_FORK
-                if not waiting and now - cursor.get(key, 0) < CHECK_SECONDS:
+                waiting = job.get("status") == "needs_review" and job.get("step") in (
+                    WAITING_FOR_FORK, FORK_CREATING)
+                # A fork can take a few minutes to become available, so poll
+                # faster while a request is recent instead of waiting a full
+                # discovery interval.
+                interval = (FORK_POLL_SECONDS if key in forks and now - forks[key] < FORK_REQUEST_SECONDS
+                            else CHECK_SECONDS)
+                if not waiting and now - cursor.get(key, 0) < interval:
                     continue
                 if dry_run:
                     if not token:
                         results.append({"repo": repo, "ghsa": ghsa, "status": "would_check"})
                         continue
-                    ok, reason = eligible(token, repo, ghsa)
+                    ok, reason, _requested = prepare(
+                        token, repo, ghsa, create_fork=False, forks=forks, now=now)
                     results.append({"repo": repo, "ghsa": ghsa,
                                     "status": "would_start" if ok else "waiting",
                                     **({} if ok else {"reason": reason})})
+                    if ok:
+                        started += 1
                     if reason == "rate_limited":
                         break
                     continue
                 if not token:
                     raise RuntimeError("Save a GitHub token in the private dashboard or set GITHUB_TOKEN.")
-                ok, reason = eligible(token, repo, ghsa)
+                ok, reason, requested = prepare(
+                    token, repo, ghsa, create_fork=True, forks=forks, now=now)
+                if requested:
+                    forks_changed = True
+                    requested_forks += 1
                 cursor[key] = now
                 changed = True
                 if not ok:
-                    results.append({"repo": repo, "ghsa": ghsa, "status": "waiting", "reason": reason})
+                    status = "creating_fork" if reason == FORK_CREATING else "waiting"
+                    results.append({"repo": repo, "ghsa": ghsa, "status": status, "reason": reason})
                     if reason == "rate_limited":
                         break
                     continue
@@ -238,6 +318,7 @@ def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bo
                     results.append({"repo": repo, "ghsa": ghsa, "status": "missing_key", "model": model})
                     continue
                 outcome = remediate.start_job(directory, token, model, repo, ghsa, True)
+                started += 1
                 results.append({"repo": repo, "ghsa": ghsa, "status": "started", "result": outcome["status"]})
             return results
         finally:
@@ -245,6 +326,8 @@ def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bo
                 save_cursor(state, cursor)
             if credits_changed:
                 save_credits(state, credits)
+            if forks_changed:
+                save_forks(state, forks)
 
 
 def main() -> int:
@@ -252,7 +335,8 @@ def main() -> int:
     parser.add_argument("--state", type=Path, default=Path("state"), help="patch job state directory")
     parser.add_argument("--data-root", type=Path, required=True, help="deployment data root")
     parser.add_argument("--limit", type=int, default=1, help="start at most this many jobs per run")
-    parser.add_argument("--dry-run", action="store_true", help="show jobs that would be started")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="show jobs that would be started without creating a fork")
     args = parser.parse_args()
     try:
         results = run_once(args.state.resolve(), args.data_root.resolve(), dry_run=args.dry_run,
