@@ -159,19 +159,24 @@ class FindingsReviewTest(unittest.TestCase):
         commit = 'a' * 40
         (work / 'meta.json').write_text(json.dumps({'repo': 'owner/project', 'commit': commit, 'model': 'openrouter/vendor/x'}))
         (directory / 'CC-01-missing-check.md').write_text(
-            '---\nid: CC-01\nstatus: REJECTED\ntitle: Missing check\nfiles:\n  - src/api.py\n---\n'
+            '---\nid: CC-01\nstatus: REJECTED\ntitle: Missing check\nfiles:\n'
+            '  - src/pkg/handler/autologin/autologin.go\n---\n'
             '## Summary\nA short summary.\n\n'
-            '## Affected code\nCallers in `src/api.py:12-14` reach the sink.\n\n'
+            '## Affected code\nCallers in `src/pkg/handler/autologin/autologin.go:42-47` reach the sink.\n\n'
             '## Counter-analysis\nReviewer conclusion: a framework guard makes this unreachable.\n\n'
             '## Validation result\nNo reproduction was possible.\n')
         row = review_records.inventory(root, self.db)['findings'][0]
         self.assertEqual(row['state'], 'Rejected')
         self.assertEqual(row['sources'][0]['url'],
-                         f'https://github.com/owner/project/blob/{commit}/src/api.py#L12-L14')
-        self.assertEqual(row['sources'][0]['label'], 'src/api.py:12-14')
+                         f'https://github.com/owner/project/blob/{commit}/pkg/handler/autologin/autologin.go#L42-L47')
+        self.assertEqual(row['sources'][0]['label'], 'pkg/handler/autologin/autologin.go:42-47')
         self.assertIn('Reviewer conclusion', row['rejection_reason'])
         self.assertIn('No reproduction was possible', row['rejection_reason'])
         self.assertEqual(row['run_model'], 'openrouter/vendor/x')
+        markdown = review_records.source_links('owner/project', commit, [], {
+            'affected_code': 'See `src/docs/SECURITY.md:3` for the policy.'})
+        self.assertEqual(markdown[0]['url'],
+                         f'https://github.com/owner/project/blob/{commit}/docs/SECURITY.md?plain=1#L3')
 
     def test_manual_submission_marks_the_description_and_uses_a_latest_revision(self):
         root = self.db.parent

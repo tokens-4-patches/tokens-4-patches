@@ -81,6 +81,21 @@ def frontmatter_fields(header):
     return fields
 
 
+def repository_path(value):
+    """Map a CodeCome workspace path back to its repository-relative path.
+
+    CodeCome runs with the target checkout under ``src/``, so findings name
+    ``src/pkg/file.go`` even though the repository path is ``pkg/file.go``.
+    Strip exactly that snapshot prefix; a repository that really has a
+    top-level ``src/`` appears as ``src/src/...`` here.
+    """
+    path = str(value or '').strip()
+    while path.startswith('./'):
+        path = path[2:]
+    path = path.lstrip('/')
+    return path[4:] if path.startswith('src/') else path
+
+
 def meaningful_section(value):
     text = str(value or '').strip()
     return bool(text) and text.lower() not in PLACEHOLDER_TEXT and not text.lower().startswith(
@@ -92,26 +107,28 @@ def source_links(repo, commit, files, sections):
     refs = []
     for key in ('affected_code', 'data_flow', 'source_to_sink'):
         for match in SOURCE_REF.finditer(sections.get(key, '')):
-            path = match.group('path').lstrip('./')
+            path = repository_path(match.group('path'))
             if not path or path.startswith(('http:', 'https:')):
                 continue
             start = int(match.group('start'))
             end = int(match.group('end')) if match.group('end') else None
             refs.append((path, start, end))
+    checkouts = [repository_path(path) for path in files]
     revision = commit or 'HEAD'
     result, seen = [], set()
 
     def add(path, start=None, end=None):
-        path = str(path).lstrip('./')
+        path = repository_path(path)
         if not path or (path, start, end) in seen:
             return
         seen.add((path, start, end))
         anchor = f'#L{start}' + (f'-L{end}' if end and end != start else '') if start else ''
-        url = f'https://github.com/{repo}/blob/{revision}/{quote(path, safe="/")}{anchor}'
+        plain = '?plain=1' if path.lower().endswith(('.md', '.markdown')) else ''
+        url = f'https://github.com/{repo}/blob/{revision}/{quote(path, safe="/")}{plain}{anchor}'
         label = path + (f':{start}' + (f'-{end}' if end and end != start else '') if start else '')
         result.append({'path': path, 'line': start, 'end': end, 'label': label, 'url': url})
 
-    for path in files:
+    for path in checkouts:
         hits = [ref for ref in refs if ref[0] == path or ref[0].endswith('/' + path) or path.endswith('/' + ref[0])]
         if hits:
             for hit in hits:
