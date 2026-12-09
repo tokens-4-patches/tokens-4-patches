@@ -130,7 +130,7 @@ if (( build )); then
   printf 'Building public and private dashboards from package-lock.json.\n'
   bash "$root/scripts/build_frontend.sh"
 else
-  printf 'Using the prebuilt public dashboard.\n'
+  printf 'Using the dashboard bundles already built in this checkout.\n'
 fi
 for asset in "$root"/web/{ui.js,ui.css} "$root"/review/{desk.js,desk.css}; do
   [[ -s $asset ]] || { printf 'Missing frontend build output: %s\n' "$asset" >&2; exit 1; }

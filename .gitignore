@@ -28,6 +28,12 @@ id_ed25519
 # Runtime configuration: repositories, schedules, model overrides and tokens
 /config/
 
+# Frontend build output, produced by scripts/build_frontend.sh at deploy
+/web/ui.js
+/web/ui.css
+/review/desk.js
+/review/desk.css
+
 # Local databases, dependencies, and caches
 *.sqlite
 *.sqlite-*

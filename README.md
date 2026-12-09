@@ -42,7 +42,7 @@ Tailscale is optional and only serves the public status view. In an interactive 
 | --- | --- |
 | `--tailnet-required` | Fail if the tailnet route cannot be verified. |
 | `--no-tailscale` | Leave network configuration alone. |
-| `--prebuilt` | Use the checked-in dashboard bundles without rebuilding. |
+| `--prebuilt` | Use dashboard bundles already built in this checkout instead of rebuilding. |
 | `--no-service` | Install the files without starting services or configuring Tailscale. |
 | `--follow-logs` | Follow this deployment's systemd user-service logs. |
 | `--with-runtime` | Force a fresh verified OpenCode runtime install. |
