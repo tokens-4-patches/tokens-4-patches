@@ -122,6 +122,23 @@ class ScanRunnerTest(unittest.TestCase):
         self.assertIn('"state":"running"', (work / 'events.jsonl').read_text())
         self.assertTrue((self.root / 'state/opencode-configs').is_dir())
 
+    def test_declared_relations_are_materialized_as_read_only_context(self):
+        (self.root / 'config/relations.json').write_text(json.dumps({'edges': [{
+            'from': 'acme/web', 'to': 'acme/api', 'kind': 'runtime-backend',
+            'direction': 'outbound', 'validation': 'static',
+        }]}))
+        result = self.run_script('scan_target.sh', 'acme/web', '1', '--prepare-only')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        work = self.root / 'runs/acme-web'
+        self.assertEqual((work / 'context/acme/api/README.md').read_text(), '# acme/api\n')
+        self.assertTrue((work / 'itemdb/notes/related-repositories.md').is_file())
+        meta = json.loads((work / 'meta.json').read_text())
+        self.assertEqual([item['repo'] for item in meta['related']], ['acme/api'])
+        self.assertEqual(meta['related'][0]['kind'], 'runtime-backend')
+        self.assertEqual(meta['related'][0]['commit'], subprocess.check_output(
+            ['git', '-C', str(self.root / 'state/context-clones/acme-api'), 'rev-parse', 'HEAD'],
+            text=True).strip())
+
     def test_a_fresh_workspace_gets_an_isolated_project_and_port(self):
         sandbox_log = self.home / 'sandbox.log'
         result = self.run_script('scan_target.sh', 'acme/web', '1',

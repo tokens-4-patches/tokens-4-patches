@@ -5,6 +5,16 @@
 - GLM models overthink badly and waste tokens on reasoning. When spawning one (for example `zai-coding-plan/glm-5.4`), pin the lowest thinking variant, `zai-coding-plan/glm-5.4#low`, and keep the task narrowly scoped.
 - Always commit and push a coherent unit of work once it is complete and tested. Do the developer-sensible thing: keep the commit scoped, exclude secrets, generated caches and another agent's uncommitted work, write a clear message that explains the behavior change, and sync with the remote before pushing when needed.
 
+## Cross-repository context
+
+- Related repositories live under `runs/<target>/context/` and are read-only
+  reference for the agent. `src/` is the only auditable tree.
+- Keep the existing invariant: one finding key (`repo#CC-xxxx`) and one
+  advisory/patch per repository. A relation may add `related_repos`,
+  `cross_repo` and `suggested_owner` to a finding, but never changes the
+  submitting repository automatically.
+- See `docs/adr/0001-cross-repo-context.md` before changing this model.
+
 ## Ambiguous design decisions
 
 - When a task turns on a hard-to-reverse design or architecture choice, stop and ask the operator before implementing. Ask one focused round, with a recommended option first and a one-line trade-off for each choice. Ask only what the codebase cannot answer, and wait for the answers instead of guessing.

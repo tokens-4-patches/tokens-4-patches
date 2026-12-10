@@ -79,6 +79,25 @@ sandbox_isolation --new-run
 clone_dir="$(ensure_target_clone "$slug")"
 ensure_codecome
 snapshot_src "$clone_dir" "$work"
+mkdir -p "$work/tmp"
+if context_json="$(materialize_context "$work" "$slug" 2>>"$work/tmp/relations.log")"; then
+  context_note="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("note") or "")' <<<"$context_json" 2>/dev/null || true)"
+  context_count="$(python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("repos") or []))' <<<"$context_json" 2>/dev/null || echo 0)"
+  if [[ -n "$context_note" && -f "$context_note" && "$context_count" != 0 ]]; then
+    export PROMPT_EXTRA_FILE="$context_note"
+    context_instruction="Read itemdb/notes/related-repositories.md before Phase 2. Related repositories under context/ are read-only reference, not audit targets. src/ is the only repository that may produce findings; cite related code as context/<owner>/<name>/path:line and mark cross-boundary findings with related_repos and cross_repo."
+    PROMPT_EXTRA_BASE="${PROMPT_EXTRA_BASE:+$PROMPT_EXTRA_BASE$'\n'}$context_instruction"
+    PROMPT_EXTRA="$PROMPT_EXTRA_BASE"
+    log "related repositories: $context_count"
+  else
+    unset PROMPT_EXTRA_FILE
+  fi
+else
+  warn "could not resolve related repositories (continuing without context)"
+  rm -f -- "$work/itemdb/notes/related-repositories.md"
+  unset PROMPT_EXTRA_FILE
+fi
+if [[ -n "${PROMPT_EXTRA:-}" ]]; then export PROMPT_EXTRA; fi
 copy_harness "$work"
 prepare_opencode_config "$work"
 
@@ -88,8 +107,31 @@ write_meta "$work" "$slug" "$clone_dir"
 emit_event "$work" "" "running" 0
 initializing=1
 attempted=0
+context_services_started=0
+stop_context_services() {
+  if (( context_services_started )) || [[ -f "$work/context/services.json" ]]; then
+    python3 "$APP/scripts/context_services.py" --data-root "$ROOT" stop \
+      --work "$work" --repo "$slug" --project "${T4P_SANDBOX_PROJECT:-}" >/dev/null 2>&1 \
+      || warn "could not stop the related services for $slug"
+    context_services_started=0
+  fi
+}
+start_context_services() {
+  (( context_services_started )) && return 0
+  mkdir -p "$work/tmp"
+  if python3 "$APP/scripts/context_services.py" --data-root "$ROOT" start \
+      --work "$work" --repo "$slug" --project "${T4P_SANDBOX_PROJECT:-}" \
+      --timeout "${T4P_CONTEXT_HEALTH_TIMEOUT:-60}" >>"$work/tmp/context-services.log" 2>&1; then
+    context_services_started=1
+    log "related services are ready (see itemdb/notes/related-repositories.md)"
+    return 0
+  fi
+  warn "related services did not start; continuing with static validation"
+  return 1
+}
 finish_run() {
   local rc=$?
+  stop_context_services
   if (( initializing && rc != 0 )); then emit_event "$work" "" "failed" "$rc"; fi
   # Record completion (including failure) so the next cycle moves on to the
   # targets this one did not reach. A killed run skips this and stays oldest.
@@ -117,6 +159,9 @@ for p in $phases; do
   # made a self-consistent choice, and repair the project name after any
   # regeneration before the next phase starts.
   sandbox_isolation
+  # Runtime validation needs the other side of a declared edge. Start those
+  # services lazily, once, immediately before the first validation phase.
+  if [[ "$p" == 4 || "$p" == 5 ]]; then start_context_services || true; fi
   # Saved phase models are already entrypoint-qualified, in priority order.
   read -r -a chain <<< "${phase_models[$p]:-}"
   if (( ${#chain[@]} == 0 )); then

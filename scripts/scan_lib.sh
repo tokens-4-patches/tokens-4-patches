@@ -11,6 +11,7 @@ ROOT="${T4P_DATA_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/tokens-4-patches}"
 CODECOME_URL="${CODECOME_URL:-https://github.com/pruiz/CodeCome.git}"
 CODECOME_DIR="${CODECOME_DIR:-$ROOT/codecome}"
 TARGETS_DIR="${TARGETS_DIR:-$ROOT/targets}"
+CONTEXT_CLONES_DIR="${CONTEXT_CLONES_DIR:-$ROOT/state/context-clones}"
 RUNS_DIR="${RUNS_DIR:-$ROOT/runs}"
 CLONE_DEPTH="${CLONE_DEPTH:-1}"
 GITHUB_URL="${T4P_GITHUB_URL:-https://github.com}"
@@ -187,15 +188,27 @@ clear_snapshot() {
 snapshot_src() {
   local clone_dir="$1" work="$2"
   clear_snapshot "$work"
+  rm -rf -- "$work/context"
   mkdir -p "$work/src"
   git -C "$clone_dir" archive --format=tar HEAD | tar -x -C "$work/src"
+}
+
+materialize_context() {
+  # Related repositories are reference material under context/, never part of
+  # src/. The module infers edges, applies declared overrides and writes the
+  # note the phase prompt points at.
+  local work="$1" slug="$2"
+  python3 "$APP/scripts/relations.py" --data-root "$ROOT" --config "$ROOT/config/relations.json" \
+    materialize --repo "$slug" --work "$work" --clones-dir "$CONTEXT_CLONES_DIR" \
+    --github-url "$GITHUB_URL" --depth "${T4P_CONTEXT_DEPTH:-1}" \
+    --clone-depth "$CLONE_DEPTH" --max-repos "${T4P_CONTEXT_MAX_REPOS:-12}" --json
 }
 
 copy_harness() {
   local work="$1"
   rsync -a --delete \
     --exclude '.git' --exclude '.venv' --exclude 'runs' --exclude 'tmp' \
-    --exclude 'src' --exclude 'sandbox' --exclude 'itemdb' \
+    --exclude 'src' --exclude 'sandbox' --exclude 'itemdb' --exclude 'context' \
     --exclude '__pycache__' --exclude '.lock' --exclude '.lock.d' \
     --exclude 'meta.json' --exclude 'events.jsonl' \
     --exclude 'sandbox-isolation.json' \
@@ -260,15 +273,27 @@ write_meta() {
     commit="$(git -C "$clone" rev-parse HEAD 2>/dev/null || true)"
   fi
   python3 - "$work/meta.json" "$slug" "$CODECOME_MODELS" "$commit" <<'PY'
-import datetime, json, sys
+import datetime, json, pathlib, sys
 path, slug, models, commit = sys.argv[1:5]
 models = [line for line in models.splitlines() if line.strip()]
+related = []
+index = pathlib.Path(path).parent / "context/index.json"
+try:
+    data = json.loads(index.read_text(encoding="utf-8"))
+    related = [{"repo": item["repo"], "commit": item.get("commit", ""),
+                "kind": item.get("kind", ""), "direction": item.get("direction", ""),
+                "validation": item.get("validation", "static")}
+               for item in data.get("repos", []) if isinstance(item, dict)
+               and isinstance(item.get("repo"), str)]
+except (OSError, ValueError):
+    pass
 json.dump(
     {
         "repo": slug,
         "commit": commit,
         "model": models[0] if models else "",
         "models": models,
+        "related": related,
         "started_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
         "host": __import__("socket").gethostname(),
     },

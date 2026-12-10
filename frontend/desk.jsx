@@ -339,6 +339,14 @@ function FindingDetail({ item, change, busy, request }) {
       <ul className="source-link-list">{item.sources.map(source =>
         <li key={source.url}><ExternalLink href={source.url}>{source.label}</ExternalLink></li>)}</ul>
     </section>}
+    {item.cross_repo && <section className="finding-report-section">
+      <Heading level="4" size="xsmall">Cross-repository context</Heading>
+      <BodyShort size="small">This finding crosses a repository boundary. The scanned project still owns the submission.</BodyShort>
+      {item.related_repos?.length > 0 && <ul className="source-link-list">{item.related_repos.map(repo =>
+        <li key={repo}><ExternalLink href={`https://github.com/${repo}`}>{repo}</ExternalLink></li>)}</ul>}
+      {item.suggested_owner && <BodyShort size="small">Suggested owner: {item.suggested_owner}</BodyShort>}
+      {item.cross_repo_context && <MarkdownText>{item.cross_repo_context}</MarkdownText>}
+    </section>}
     <dl className="record-fields">{fields.map(([label, key]) => item[key] && <div key={key}><dt>{label}</dt><dd>{detailValue(key, item[key])}</dd></div>)}</dl>
     {item.advisory && <ExternalLink href={`https://github.com/${item.repo}/security/advisories/${item.advisory}`}>{item.advisory}</ExternalLink>}
     {item.pull && <ExternalLink href={item.pull}>Open patch pull request</ExternalLink>}
@@ -361,6 +369,85 @@ function ModelForm({ repo = null, saved, change, inherited, endpoint = '/api/pat
   </div>;
 }
 
+const relationKinds = [
+  ['runtime-backend', 'Calls a backend service'],
+  ['auth-proxy', 'Auth proxy or sidecar'],
+  ['shared-library', 'Shared library'],
+  ['contract', 'Shared contract'],
+  ['deployment', 'Deployment dependency'],
+];
+const relationDirections = [
+  ['outbound', 'This project calls the related project'],
+  ['inbound', 'The related project calls this project'],
+  ['bidirectional', 'Both directions'],
+];
+const relationValidations = [
+  ['static', 'Static context only'],
+  ['compose', 'Run it for validation'],
+];
+
+function RelationSettings({ repo, relations, busy, change }) {
+  const [target, setTarget] = useState('');
+  const [kind, setKind] = useState('runtime-backend');
+  const [direction, setDirection] = useState('outbound');
+  const [validation, setValidation] = useState('static');
+  const [image, setImage] = useState('');
+  const [port, setPort] = useState('8080');
+  const [health, setHealth] = useState('');
+  const edges = relations?.edges || [];
+  useEffect(() => {setTarget(''); setImage(''); setHealth('');}, [repo]);
+  function save(event) {
+    event.preventDefault();
+    const edge = {from: repo, to: target.trim(), kind, direction, validation};
+    if (validation === 'compose') {
+      const parsed = Number(port);
+      if (!image.trim() || !Number.isInteger(parsed) || parsed < 1 || parsed > 65535) return;
+      edge.runtime = {mode: 'image', image: image.trim(), port: parsed};
+      if (health.trim()) edge.runtime.health = health.trim();
+    }
+    change('/api/relations', {action: 'save', edge}, 'Related repository saved.');
+    setTarget('');
+  }
+  function remove(edge) {
+    return change('/api/relations', {action: 'delete', from: edge.from, to: edge.to, source: edge.source},
+      edge.source === 'inferred' ? 'Inferred relation dismissed.' : 'Related repository removed.');
+  }
+  function infer() {
+    return change('/api/relations', {action: 'infer', repo}, 'Inferred relations refreshed.');
+  }
+  return <section className="stack relation-settings">
+    <div>
+      <Heading level="4" size="xsmall">Related repositories</Heading>
+      <BodyShort size="small" className="muted">Related repositories are cloned read-only under <code>context/</code> for the next run. Findings still belong to this project; the context helps the agent check reachability and mitigations.</BodyShort>
+    </div>
+    {edges.length ? <ul className="relation-list">{edges.map(edge => {
+      const other = edge.from === repo ? edge.to : edge.from;
+      return <li key={`${edge.from}-${edge.to}`}>
+        <div className="relation-main">
+          <strong>{other}</strong>
+          <BodyShort size="small">{edge.kind} · {edge.direction} · {edge.validation}</BodyShort>
+          {edge.source === 'inferred' && <BodyShort size="small" className="muted">Inferred{edge.confidence ? ` (${edge.confidence})` : ''}{edge.evidence?.length ? ` · ${edge.evidence[0]}` : ''}</BodyShort>}
+          {edge.source === 'declared' && edge.runtime && <BodyShort size="small" className="muted">{edge.runtime.mode === 'image' ? edge.runtime.image : edge.runtime.file} · port {edge.runtime.port}</BodyShort>}
+        </div>
+        <Button size="small" variant="tertiary" disabled={busy} onClick={() => remove(edge)}>{edge.source === 'inferred' ? 'Dismiss' : 'Remove'}</Button>
+      </li>;
+    })}</ul> : <BodyShort size="small" className="muted">No related repository is configured yet.</BodyShort>}
+    <form className="relation-form" onSubmit={save}>
+      <TextField label="Related repository" description="owner/name. It is reference context, not a second advisory target." value={target} onChange={e => setTarget(e.target.value)} required/>
+      <Select label="Relation" value={kind} onChange={e => setKind(e.target.value)}>{relationKinds.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select>
+      <Select label="Direction" value={direction} onChange={e => setDirection(e.target.value)}>{relationDirections.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select>
+      <Select label="Validation" value={validation} onChange={e => setValidation(e.target.value)}>{relationValidations.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select>
+      {validation === 'compose' && <>
+        <TextField label="Image" description="A prebuilt image for phases 4-5. The service runs in Docker, never on the host." value={image} onChange={e => setImage(e.target.value)}/>
+        <TextField label="Port" type="number" value={port} onChange={e => setPort(e.target.value)}/>
+        <TextField label="Health path" description="Optional. For example /actuator/health." value={health} onChange={e => setHealth(e.target.value)}/>
+      </>}
+      <Button type="submit" disabled={busy || !target.trim() || (validation === 'compose' && !image.trim())}>Add relation</Button>
+      <Button type="button" variant="secondary" disabled={busy} onClick={infer}>Refresh inferred edges</Button>
+    </form>
+  </section>;
+}
+
 function ProjectSettings({ row, data, busy, change, close }) {
   return <Dialog open onOpenChange={open => {if (!open) close();}}>
     <Dialog.Popup width="large">
@@ -368,6 +455,7 @@ function ProjectSettings({ row, data, busy, change, close }) {
       <Dialog.Body><div className="stack">
         <StageCards profile={data.stages} repo={row.repo} change={change} busy={busy}/>
         <ModelForm repo={row.repo} saved={row.model} inherited={data.default_model} change={change}/>
+        <RelationSettings repo={row.repo} relations={data.relations?.[row.repo]} busy={busy} change={change}/>
       </div></Dialog.Body>
     </Dialog.Popup>
   </Dialog>;
@@ -584,7 +672,7 @@ function Records({ data, busy, change, request, message }) {
     if (await change('/api/targets', {repo, action: 'delete'}, result => deletionSummary(repo, result))) closeDelete();
   }
   const columns = findingsPage ? [
-    {id: 'title', header: 'Finding', isRowHeader: true, width: {defaultValue: 340, grow: 3}, bodyCell: r => <span className="cell-stack"><strong>{r.title}</strong><small>{r.id}</small></span>},
+    {id: 'title', header: 'Finding', isRowHeader: true, width: {defaultValue: 340, grow: 3}, bodyCell: r => <span className="cell-stack"><strong>{r.title}</strong><small>{r.id}{r.cross_repo ? ' · Cross-repo' : ''}</small></span>},
     {id: 'repo', header: 'Project', width: {defaultValue: 240, grow: 1}},
     {id: 'state', header: 'Scan result', width: {defaultValue: 128, autoResizeOnce: true, resizeMin: 96, resizeMax: 160}, bodyCell: r => <StatusTag value={r.state} label={findingStates[r.state] || r.state}/>},
     {id: 'severity', header: 'Severity', width: {defaultValue: 110, autoResizeOnce: true, resizeMin: 96, resizeMax: 140}, bodyCell: r => ratingTag(r.severity, severityTones)},

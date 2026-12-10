@@ -100,6 +100,78 @@ If the scanner service cannot reach Docker, run `sudo bash bootstrap/docker_acce
 
 If a restart interrupts a run, **Resume from phase N** in **Run details** continues from the interrupted phase with its saved selection, even after a later cycle completed. When the scanner starts with automatic scanning enabled, it only auto-queues interruptions since the last completed cycle; older ones stay available through that action.
 
+## Related repositories
+
+A target is still audited as one repository under `src/`, but many targets are not
+self-contained: a frontend calls a backend, an app is fronted by an auth proxy,
+or a service uses a shared library. **Overrides → Related repositories** (or
+`config/relations.json`) records those edges. They are context for the agent,
+not a second advisory target.
+
+```json
+{
+  "aliases": {
+    "ghcr.io/nais/wonderwall": "nais/wonderwall",
+    "no.nav.security:token-validation-spring": "navikt/token-support"
+  },
+  "edges": [
+    {
+      "from": "navikt/innblikk-frontend",
+      "to": "navikt/reops-innblikk-backend",
+      "kind": "runtime-backend",
+      "direction": "outbound",
+      "validation": "static",
+      "surfaces": ["/api/analytics", "/api/clickmap"]
+    }
+  ]
+}
+```
+
+Edges are inferred from image names, package manifests, NAIS manifests and
+other references to repositories that are already in the project pool, in the
+declared graph or in `aliases`. Declared edges win over inferred ones, and a
+dismissed inferred edge is remembered in `suppress`. That means the scanner
+never auto-clones an arbitrary GitHub project found in a README.
+
+At the start of each run, related repositories are shallow-cloned at their
+current commit and extracted read-only under `context/<owner>/<name>/`. The
+runner writes `itemdb/notes/related-repositories.md` and points the phase
+prompt at it. The agent may read that context to check reachability, validation
+and ownership, but `src/` remains the only tree that can produce findings. The
+resolved commits are saved in `meta.json` and linked from the finding detail.
+
+When a finding crosses a boundary, the agent marks it with `related_repos` and
+`cross_repo`, and may add `suggested_owner` when the fix belongs in the related
+repository. The scanned repository still owns the submission, advisory and
+patch; the related repository is context only. This keeps one advisory per
+repository and avoids filing a frontend finding against a backend nobody asked
+the worker to patch.
+
+For an edge that needs the other service actually running in phases 4–5, add a
+`runtime` block. The dashboard offers a prebuilt image and port; compose files
+are supported in the config file:
+
+```json
+{
+  "from": "navikt/innblikk-frontend",
+  "to": "navikt/reops-innblikk-backend",
+  "kind": "runtime-backend",
+  "validation": "compose",
+  "runtime": { "mode": "image", "image": "ghcr.io/navikt/reops-innblikk-backend:latest", "port": 8080 }
+}
+```
+
+The runner starts those services on a shared Docker network and connects the
+target sandbox to it; the phase prompt gets the reachable URL. Nothing runs on
+the host. If a service cannot start, validation continues with static context
+only. Related repositories outside `config/repos.txt` are allowed as context,
+but are never submitted to or patched automatically.
+
+`T4P_CONTEXT_DEPTH` (default 1) limits how many relation hops become context,
+`T4P_CONTEXT_MAX_REPOS` (default 12) caps the number of checkouts, and
+`T4P_CONTEXT_HEALTH_TIMEOUT` (default 60 seconds) bounds the runtime-service
+health wait. A compose edge uses `--no-build` unless `runtime.build` is true.
+
 ## Review and submit findings
 
 Nothing reaches GitHub until it is sent. The submission step saves a preview for each eligible finding under `state/advisories/`, and the **Findings** page previews and sends a private report or draft advisory one finding at a time. Only a finding with a confirmed validation and saved evidence is eligible, and each finding is sent once. Turning off **Preview only (dry run)** lets the submission step send up to the saved number of reports per cycle without individual review.

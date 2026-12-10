@@ -13,6 +13,7 @@ from repo_config import normalize, parse
 from target_visibility import load as load_visibility
 import finding_discussion
 import model_config
+import relations
 import scan_config
 from serve_status import project_activity
 from run_status import progress as run_progress
@@ -20,13 +21,15 @@ from spend import total_project_spend
 
 
 STATES = ('PENDING', 'CONFIRMED', 'EXPLOITED', 'REJECTED', 'DUPLICATE')
-FIELDS = ('title', 'severity', 'confidence', 'category', 'cwe', 'language', 'created_at', 'updated_at')
+FIELDS = ('title', 'severity', 'confidence', 'category', 'cwe', 'language', 'created_at',
+          'updated_at', 'suggested_owner', 'seam', 'cross_repo')
 DATE_ONLY = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 SOURCE_REF = re.compile(r'(?<![\w/])(?P<path>[\w.+@-]+(?:/[\w.+@-]+)+):(?P<start>\d+)(?:-(?P<end>\d+))?')
 SECTION_KEYS = {
     'summary': 'summary', 'remediation idea': 'remediation', 'affected code': 'affected_code',
     'counter-analysis': 'counter_analysis', 'validation result': 'validation_result',
     'data flow': 'data_flow', 'source-to-sink reasoning': 'source_to_sink', 'notes': 'notes',
+    'cross-repo context': 'cross_repo_context', 'related repositories': 'related_context',
 }
 PLACEHOLDER_TEXT = {'', 'pending.', 'todo.', 'tbd.', 'not applicable.'}
 
@@ -64,7 +67,7 @@ def frontmatter_fields(header):
                 current = name
                 if value:
                     fields[name] = value.strip('"\'')
-            elif name in ('files', 'cwe'):
+            elif name in ('files', 'cwe', 'related_repos'):
                 current = name
                 lists[name] = []
                 if value.startswith('['):
@@ -78,6 +81,10 @@ def frontmatter_fields(header):
         fields['cwe'] = ', '.join(item for item in lists['cwe'] if item)
     if 'files' in lists:
         fields['files'] = [item for item in lists['files'] if item]
+    if 'related_repos' in lists:
+        fields['related_repos'] = [item for item in lists['related_repos'] if item]
+    if 'cross_repo' in fields:
+        fields['cross_repo'] = str(fields['cross_repo']).strip().lower() in ('true', 'yes', '1')
     return fields
 
 
@@ -102,42 +109,76 @@ def meaningful_section(value):
         ('try to disprove the finding.', 'briefly describe the suspected vulnerability.'))
 
 
-def source_links(repo, commit, files, sections):
+def source_target(value, repo, commit, related):
+    """Return (repository, revision, repository-relative path) for a reference.
+
+    ``context/<owner>/<name>/path`` points at a related checkout.  Everything
+    else belongs to the audited repository and keeps the ``src/`` prefix rule.
+    """
+    path = str(value or '').strip()
+    while path.startswith('./'):
+        path = path[2:]
+    path = path.lstrip('/')
+    if path.startswith('context/'):
+        parts = path.split('/', 3)
+        if len(parts) == 4:
+            related_repo = f'{parts[1]}/{parts[2]}'
+            if related_repo in related:
+                return related_repo, related[related_repo] or 'HEAD', parts[3]
+    return repo, commit or 'HEAD', repository_path(path)
+
+
+def source_links(repo, commit, files, sections, related=None):
     """Build GitHub links for the listed files and any file:line references."""
+    related = related or {}
     refs = []
-    for key in ('affected_code', 'data_flow', 'source_to_sink'):
+    for key in ('affected_code', 'data_flow', 'source_to_sink', 'cross_repo_context',
+                'related_context'):
         for match in SOURCE_REF.finditer(sections.get(key, '')):
-            path = repository_path(match.group('path'))
+            value = match.group('path')
+            target_repo, target_commit, path = source_target(value, repo, commit, related)
             if not path or path.startswith(('http:', 'https:')):
+                continue
+            # A context reference without a matching checkout cannot be linked
+            # against the primary repository; drop it rather than mislead.
+            if value.startswith('context/') and target_repo == repo:
                 continue
             start = int(match.group('start'))
             end = int(match.group('end')) if match.group('end') else None
-            refs.append((path, start, end))
-    checkouts = [repository_path(path) for path in files]
-    revision = commit or 'HEAD'
+            refs.append((target_repo, target_commit, path, start, end))
+    checkouts = []
+    for value in files:
+        target_repo, target_commit, path = source_target(value, repo, commit, related)
+        if value.startswith('context/') and target_repo == repo:
+            continue
+        checkouts.append((target_repo, target_commit, path))
     result, seen = [], set()
 
-    def add(path, start=None, end=None):
-        path = repository_path(path)
-        if not path or (path, start, end) in seen:
+    def add(target_repo, target_commit, path, start=None, end=None):
+        if not path or (target_repo, path, start, end) in seen:
             return
-        seen.add((path, start, end))
+        seen.add((target_repo, path, start, end))
         anchor = f'#L{start}' + (f'-L{end}' if end and end != start else '') if start else ''
         plain = '?plain=1' if path.lower().endswith(('.md', '.markdown')) else ''
-        url = f'https://github.com/{repo}/blob/{revision}/{quote(path, safe="/")}{plain}{anchor}'
-        label = path + (f':{start}' + (f'-{end}' if end and end != start else '') if start else '')
-        result.append({'path': path, 'line': start, 'end': end, 'label': label, 'url': url})
+        url = (f'https://github.com/{target_repo}/blob/{target_commit or "HEAD"}/'
+               f'{quote(path, safe="/")}{plain}{anchor}')
+        suffix = (f':{start}' + (f'-{end}' if end and end != start else '') if start else '')
+        label = (f'{target_repo}:{path}' if target_repo != repo else path) + suffix
+        result.append({'repo': target_repo, 'commit': target_commit or 'HEAD', 'path': path,
+                       'line': start, 'end': end, 'label': label, 'url': url})
 
-    for path in checkouts:
-        hits = [ref for ref in refs if ref[0] == path or ref[0].endswith('/' + path) or path.endswith('/' + ref[0])]
+    for target_repo, target_commit, path in checkouts:
+        hits = [ref for ref in refs
+                if ref[0] == target_repo and (ref[2] == path or ref[2].endswith('/' + path)
+                                              or path.endswith('/' + ref[2]))]
         if hits:
             for hit in hits:
                 add(*hit)
         else:
-            add(path)
+            add(target_repo, target_commit, path)
     for ref in refs:
         add(*ref)
-    return result[:16]
+    return result[:20]
 
 
 def rejection_reason(sections):
@@ -199,15 +240,54 @@ def saved_findings(root):
                 if key:
                     body_sections[key] = text.strip()[:6000]
             fields.update({key: value for key, value in body_sections.items()
-                           if key in ('summary', 'remediation')})
+                           if key in ('summary', 'remediation', 'cross_repo_context',
+                                      'related_context')})
+            related, related_rows = {}, []
+            context = read_json(work / 'context/index.json')
+            context_items = context.get('repos') if isinstance(context, dict) else None
+            for item in context_items if isinstance(context_items, list) else []:
+                if not isinstance(item, dict) or not isinstance(item.get('repo'), str):
+                    continue
+                try:
+                    context_repo = normalize(item['repo'])
+                except ValueError:
+                    continue
+                context_commit = item.get('commit') if isinstance(item.get('commit'), str) else ''
+                related[context_repo] = context_commit
+                related_rows.append({
+                    'repo': context_repo,
+                    'commit': context_commit,
+                    'kind': item.get('kind') if isinstance(item.get('kind'), str) else '',
+                    'direction': item.get('direction') if isinstance(item.get('direction'), str) else '',
+                    'validation': item.get('validation') if isinstance(item.get('validation'), str) else 'static',
+                })
             for field in ('created_at', 'updated_at'):
                 if field in fields:
                     fields[field] = report_timestamp(fields[field], file)
+            related_repos = []
+            raw_related = fields.get('related_repos', [])
+            for value in raw_related if isinstance(raw_related, list) else []:
+                try:
+                    related_repos.append(normalize(value))
+                except (AttributeError, ValueError):
+                    continue
+            if related_repos:
+                fields['related_repos'] = related_repos
+            else:
+                fields.pop('related_repos', None)
+            if 'suggested_owner' in fields:
+                try:
+                    fields['suggested_owner'] = normalize(fields['suggested_owner'])
+                except (AttributeError, ValueError):
+                    fields.pop('suggested_owner', None)
+            sources = source_links(repo, commit, fields.get('files', []), body_sections, related)
+            fields['cross_repo'] = bool(fields.get('cross_repo')) or bool(related_repos) \
+                or any(source['repo'] != repo for source in sources)
             state = file.parent.name.title()
             row = dict(fields, repo=repo, id=fid, state=state,
                        work=work.name, report=file.relative_to(root).as_posix(),
-                       commit=commit, run_model=run_model,
-                       sources=source_links(repo, commit, fields.get('files', []), body_sections))
+                       commit=commit, run_model=run_model, related=related_rows,
+                       sources=sources)
             if state in ('Rejected', 'Duplicate'):
                 row['rejection_reason'] = rejection_reason(body_sections) or (
                     'CodeCome did not save a written rejection reason for this finding.')
@@ -296,8 +376,14 @@ def inventory(root, db, jobs=None):
         disk = {'used': usage.used, 'free': usage.free, 'total': usage.total}
     except OSError:
         disk = None
+    relation_repos = sorted(pool | counts.keys() | visibility.keys())
+    try:
+        graph = relations.summary(relations.default_path(config), root, relation_repos)
+    except (OSError, ValueError):
+        graph = {}
     return {'projects': projects, 'findings': rows, 'total_spend_usd': total_project_spend(spend),
-            'default_model': default_chain[0] if default_chain else '', 'disk': disk}
+            'default_model': default_chain[0] if default_chain else '', 'disk': disk,
+            'relations': graph}
 
 
 def set_decision(root, db, repo, fid, decision):

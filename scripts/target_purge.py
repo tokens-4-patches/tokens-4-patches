@@ -12,6 +12,7 @@ from pathlib import Path
 from collect_status import read_json
 import finding_discussion
 import model_config
+import relations
 import report_stages
 from repo_config import normalize, parse
 from serve_status import project_activity
@@ -126,6 +127,13 @@ def purge(root, db, repo, jobs=None) -> dict:
                 target_visibility.atomic_text(overrides_path, json.dumps(overrides, indent=2, sort_keys=True) + '\n')
 
         model_config.clear(model_config.patch_model_path(slug))
+        relations_path = config.with_name('relations.json')
+        try:
+            if relations_path.exists():
+                relations.forget(relations_path, slug)
+            relations.remove_inferred(root, slug)
+        except (OSError, ValueError):
+            pass
 
         previews = 0
         preview_dir = state / 'advisories'

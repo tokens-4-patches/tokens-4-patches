@@ -425,6 +425,26 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertEqual(post('/api/targets', repo='https://github.com/acme/new.git', action='add'), 200)
         self.assertEqual(post('/api/targets', repo='Acme/New', action='add'), 200)
         self.assertEqual(config.read_text().count('acme/new'), 1)
+        edge = {'from': 'owner/project', 'to': 'acme/new', 'kind': 'runtime-backend',
+                'direction': 'outbound', 'validation': 'static'}
+        self.assertEqual(post('/api/relations', action='save', edge=edge), 200)
+        self.assertEqual(inventory()['relations']['owner/project']['edges'][0]['to'], 'acme/new')
+        clone = root / 'targets/owner-project'
+        clone.mkdir(parents=True)
+        (clone / 'README.md').write_text('Calls ghcr.io/acme/new:latest\n')
+        self.assertEqual(post('/api/relations', action='infer', repo='owner/project'), 200)
+        inferred = inventory()['relations']['owner/project']['edges']
+        self.assertEqual(inferred[0]['source'], 'declared')
+        self.assertTrue(any(item['source'] == 'declared' for item in inferred))
+        self.assertEqual(post('/api/relations', action='delete', **{
+            'from': 'owner/project', 'to': 'acme/new', 'source': 'declared'}), 200)
+        fallback = inventory()['relations']['owner/project']['edges']
+        self.assertEqual([(item['to'], item['source']) for item in fallback],
+                         [('acme/new', 'inferred')])
+        self.assertEqual(post('/api/relations', action='delete', **{
+            'from': 'owner/project', 'to': 'acme/new', 'source': 'inferred'}), 200)
+        self.assertFalse(any(item['to'] == 'acme/new'
+                             for item in inventory()['relations']['owner/project']['edges']))
         self.assertNotIn('acme/new', public_status(root/'runs', self.db, config)['pool'])
         self.assertTrue(inventory()['stages']['targets']['acme/new']['excluded'])
         self.assertFalse(next(p['autosubmit'] for p in inventory()['projects'] if p['repo'] == 'acme/new'))

@@ -273,6 +273,14 @@ body { margin: 0; }
 .finding-rejection { padding-inline-start: var(--ax-space-16); border-inline-start: 3px solid var(--ax-border-danger); }
 .source-link-list { display: grid; gap: var(--ax-space-4); margin: 0; padding: 0; list-style: none; }
 .source-link-list a { font: .875rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+.relation-settings { border-top: 1px solid var(--ax-border-neutral-subtle); padding-top: var(--ax-space-16); }
+.relation-list { display: grid; gap: var(--ax-space-8); margin: 0; padding: 0; list-style: none; }
+.relation-list li { display: flex; align-items: start; justify-content: space-between; gap: var(--ax-space-12); padding: var(--ax-space-8) 0; border-bottom: 1px solid var(--ax-border-neutral-subtle); }
+.relation-list li:last-child { border-bottom: 0; }
+.relation-main { display: grid; gap: var(--ax-space-2); min-width: 0; }
+.relation-main .muted { overflow-wrap: anywhere; }
+.relation-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); align-items: end; gap: var(--ax-space-12); }
+.relation-form button { justify-self: start; }
 .finding-discussion-log { display: grid; gap: var(--ax-space-12); max-height: 26rem; overflow-y: auto; padding: var(--ax-space-16); border: 1px solid var(--ax-border-subtle); border-radius: var(--ax-radius-8); background: var(--ax-bg-neutral-soft); }
 .finding-message { display: grid; gap: var(--ax-space-4); min-width: 0; }
 .finding-message.is-user { padding: var(--ax-space-12); border-radius: var(--ax-radius-8); background: var(--ax-bg-default); }

@@ -25,6 +25,7 @@ import github_sync
 import model_catalog
 import model_config
 import providers
+import relations
 
 from review_records import inventory, saved_findings, set_decision
 from serve_dashboard import STATUSES as PATCH_STATUSES
@@ -52,7 +53,7 @@ FINDING_ROUTES = frozenset({'/api/finding/ask', '/api/finding/apply'})
 WRITE_ROUTES = SUBMISSION_ROUTES | FINDING_ROUTES | {
     '/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model',
     '/api/scan-model', '/api/provider-keys', '/api/provider-billing', '/api/report-stages', '/api/run', '/api/resume',
-    '/api/patch-retry',
+    '/api/patch-retry', '/api/relations',
 }
 API_ROUTES = WRITE_ROUTES | {'/api/inventory', '/api/models', '/api/finding/discussion'}
 SECTIONS = {
@@ -358,6 +359,26 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     return self.respond(200, json.dumps(result).encode(), 'application/json')
                 elif self.path == '/api/visibility':
                     set_public(config, body['repo'], body['public'])
+                elif self.path == '/api/relations':
+                    relation_path = relations.default_path(config)
+                    action = body.get('action')
+                    if action == 'save':
+                        edge = relations.save_edge(relation_path, body['edge'])
+                        return self.respond(200, json.dumps({'edge': edge}).encode(), 'application/json')
+                    if action == 'delete':
+                        relations.delete_edge(relation_path, body['from'], body['to'],
+                                              suppress=body.get('source') == 'inferred')
+                        return self.respond(200, b'{}', 'application/json')
+                    if action == 'infer':
+                        repo = normalize(body['repo'])
+                        snapshot = data_root / 'targets' / relations.safe_name(repo)
+                        if not snapshot.is_dir():
+                            snapshot = data_root / 'runs' / relations.safe_name(repo) / 'src'
+                        if not snapshot.is_dir():
+                            raise ValueError('Run the target once before refreshing inferred relations.')
+                        result = relations.resolve(relation_path, data_root, repo, snapshot=snapshot)
+                        return self.respond(200, json.dumps(result).encode(), 'application/json')
+                    raise ValueError('Unknown relation action.')
                 else:
                     set_decision(data_root, db_path, body['repo'], body['id'], body['decision'])
             except run_now.StartError as exc:
@@ -377,6 +398,8 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     return self.respond(400, b'Enter an API key of 8 to 512 characters without whitespace.', 'text/plain')
                 if self.path == '/api/provider-billing':
                     return self.respond(400, b'Choose a subscription plan for this entrypoint, or clear it.', 'text/plain')
+                if self.path == '/api/relations':
+                    return self.respond(400, b'Enter a related owner/name and a valid relation, or refresh inferred edges after a run.', 'text/plain')
                 return self.respond(409, b'Change rejected. Refresh the list and check the current state.', 'text/plain')
             except (OSError, sqlite3.Error):
                 if isinstance(body, dict) and self.path == '/api/targets' and body.get('action') == 'delete':
