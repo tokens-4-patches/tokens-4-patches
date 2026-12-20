@@ -469,6 +469,61 @@ class FindingsReviewTest(unittest.TestCase):
         self.assertNotIn('acme/new', config.read_text())
         self.assertEqual(next(p['visibility'] for p in inventory()['projects'] if p['repo']=='acme/new'), 'Unlisted')
 
+    def test_batch_review_updates_selected_findings_and_skips_submitted_ones(self):
+        root = self.db.parent
+        (root / 'config').mkdir()
+        (root / 'config/repos.txt').write_text('owner/project\n')
+        work = root / 'runs/project'
+        for fid in ('CC-01', 'CC-02', 'CC-03'):
+            directory = work / 'itemdb/findings/PENDING'
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / f'{fid}-example.md').write_text(
+                f'---\ntitle: Example {fid}\n---\n## Summary\nReview {fid}.\n')
+        (work / 'meta.json').write_text('{"repo":"owner/project"}')
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute('CREATE TABLE submissions (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)')
+            db.execute('INSERT INTO submissions VALUES (?, ?)',
+                       ('owner/project#CC-02', json.dumps({'status': 'submitted'})))
+            db.commit()
+        headers = self.start_admin(root)
+
+        def inventory():
+            return {row['id']: row for row in json.loads(
+                self.request(route='/api/inventory', headers=headers)[2])['findings']}
+
+        body = json.dumps({
+            'items': [{'repo': 'owner/project', 'id': 'CC-01'}, {'repo': 'owner/project', 'id': 'CC-02'},
+                      {'repo': 'owner/project', 'id': 'CC-03'}, {'repo': 'owner/project', 'id': 'CC-99'}],
+            'decision': 'irrelevant',
+        })
+        self.assertEqual(self.request('POST', '/api/review/batch', body=body)[0], 401)
+        status, _, payload = self.request('POST', '/api/review/batch', headers, body)
+        self.assertEqual(status, 200)
+        result = json.loads(payload)
+        self.assertEqual([item['id'] for item in result['updated']], ['CC-01', 'CC-03'])
+        self.assertEqual({(item['id'], item['reason']) for item in result['skipped']},
+                         {('CC-02', 'submitted'), ('CC-99', 'unavailable')})
+        rows = inventory()
+        self.assertEqual(rows['CC-01']['review'], 'irrelevant')
+        self.assertEqual(rows['CC-02']['review'], 'submitted')
+        self.assertEqual(rows['CC-03']['review'], 'irrelevant')
+
+        restore = json.dumps({
+            'items': [{'repo': 'owner/project', 'id': 'CC-01'}, {'repo': 'owner/project', 'id': 'CC-03'}],
+            'decision': 'open',
+        })
+        status, _, payload = self.request('POST', '/api/review/batch', headers, restore)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(json.loads(payload)['updated']), 2)
+        rows = inventory()
+        self.assertEqual(rows['CC-01']['review'], 'open')
+        self.assertEqual(rows['CC-03']['review'], 'open')
+        self.assertEqual(self.request('POST', '/api/review/batch', headers,
+                                      json.dumps({'items': [], 'decision': 'irrelevant'}))[0], 409)
+        self.assertEqual(self.request('POST', '/api/review/batch', headers,
+                                      json.dumps({'items': [{'repo': 'owner/project', 'id': 'CC-01'}],
+                                                  'decision': 'maybe'}))[0], 409)
+
     def test_admin_run_details_show_the_stage_but_public_status_does_not(self):
         root = self.db.parent
         (root / 'config').mkdir()

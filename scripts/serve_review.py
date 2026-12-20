@@ -27,7 +27,7 @@ import model_config
 import providers
 import relations
 
-from review_records import inventory, saved_findings, set_decision
+from review_records import inventory, saved_findings, set_decision, set_decisions
 from serve_dashboard import STATUSES as PATCH_STATUSES
 from serve_status import public_cycle, usage_status
 from target_visibility import change_pool, set_public
@@ -51,7 +51,7 @@ LOG = logging.getLogger(__name__)
 SUBMISSION_ROUTES = frozenset({'/api/submission/preview', '/api/submission/send', '/api/submission/reconcile'})
 FINDING_ROUTES = frozenset({'/api/finding/ask', '/api/finding/apply'})
 WRITE_ROUTES = SUBMISSION_ROUTES | FINDING_ROUTES | {
-    '/api/review', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model',
+    '/api/review', '/api/review/batch', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model',
     '/api/scan-model', '/api/provider-keys', '/api/provider-billing', '/api/report-stages', '/api/run', '/api/resume',
     '/api/patch-retry', '/api/relations',
 }
@@ -356,6 +356,9 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                                             body.get('monthly_price_usd'), body.get('monthly_tokens'))
                 elif self.path == '/api/patch-retry':
                     result = patch_retry.request(jobs, body['repo'], body['ghsa'])
+                    return self.respond(200, json.dumps(result).encode(), 'application/json')
+                elif self.path == '/api/review/batch':
+                    result = set_decisions(data_root, db_path, body['items'], body['decision'])
                     return self.respond(200, json.dumps(result).encode(), 'application/json')
                 elif self.path == '/api/visibility':
                     set_public(config, body['repo'], body['public'])

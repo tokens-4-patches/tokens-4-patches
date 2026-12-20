@@ -5,7 +5,7 @@ import { DataGrid } from "@navikt/ds-react/PREVIEW/DataGrid";
 // The only module that talks to Aksel's DataGrid. Pages describe columns and
 // rows; this molecule owns the toolbar, sizing, resizing and overall layout.
 const DEFAULT_COLUMN_WIDTH = 140;
-const EXPANSION_CELL_WIDTH = 56; // keep in sync with the action-cell width in theme.css
+const ACTION_CELL_WIDTH = 56; // keep in sync with the action-cell width in theme.css
 
 export const gridDefaults = columns => ({
   rowDensity: "standard",
@@ -117,16 +117,17 @@ export function compareGridRows(a, b, sortOrder, values, key) {
   return key(a).localeCompare(key(b));
 }
 
-export function FilterableGrid({ label, query, onQueryChange, filters, tableProps = {}, columns, className = "", ...gridProps }) {
+export function FilterableGrid({ label, query, onQueryChange, filters, batchBar, tableProps = {}, columns, className = "", ...gridProps }) {
   const filterLabel = `Filter ${label.toLowerCase()}`;
   const [settings, setSettings] = useState(() => readGridSettings(label, gridProps.defaultSettings));
   function updateSettings(next) {
     setSettings(next);
     writeGridSettings(label, next);
   }
+  const selectionWidth = gridProps.selection && gridProps.selection.mode !== "none" ? ACTION_CELL_WIDTH : 0;
   const sizedColumns = tableProps.layout === "auto"
     ? columns
-    : fitGridColumns(columns, tableProps.detailsPanel ? EXPANSION_CELL_WIDTH : 0);
+    : fitGridColumns(columns, (tableProps.detailsPanel ? ACTION_CELL_WIDTH : 0) + selectionWidth);
   return <DataGrid {...gridProps} settings={settings || undefined} onSettingsChange={updateSettings}
     columns={sizedColumns} className={`data-grid ${className}`.trim()}>
     <div className="toolbar">
@@ -137,6 +138,7 @@ export function FilterableGrid({ label, query, onQueryChange, filters, tableProp
         <DataGrid.Preferences aria-label={`Customize ${label.toLowerCase()} table`} fields={{columnDividers: false}}>Table settings</DataGrid.Preferences>
       </div>
     </div>
+    {batchBar}
     <DataGrid.Table aria-label={label} {...tableProps} />
   </DataGrid>;
 }

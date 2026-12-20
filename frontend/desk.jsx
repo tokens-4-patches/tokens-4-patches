@@ -68,6 +68,46 @@ const findingStates = { Pending: 'Pending', Confirmed: 'Confirmed', Exploited: '
 const activeFinding = row => !closedReviews.has(row.review) && !closedStates.has(row.state)
   && !closedGithub.has(row.github) && !closedPatches.has(row.patch);
 
+const findingBlocks = (item, index) => {
+  const lines = [`## ${index + 1}. ${item.repo} · ${item.id}${item.title ? ` — ${item.title}` : ''}`];
+  const meta = [['Severity', item.severity], ['Confidence', item.confidence], ['Category', item.category],
+    ['CWE', item.cwe], ['Language', item.language], ['Scan result', item.state], ['Commit', item.commit]]
+    .filter(([, value]) => value);
+  for (const [label, value] of meta) lines.push(`- **${label}:** ${value}`);
+  if (item.related_repos?.length) lines.push(`- **Related repositories:** ${item.related_repos.join(', ')}`);
+  if (item.suggested_owner) lines.push(`- **Suggested owner:** ${item.suggested_owner}`);
+  if (item.advisory) lines.push(`- **GitHub advisory:** ${item.advisory}`);
+  if (item.summary) lines.push('', '### Summary', '', String(item.summary).trim());
+  if (item.remediation) lines.push('', '### Remediation idea', '', String(item.remediation).trim());
+  if (item.rejection_reason) lines.push('', '### Rejection notes', '', String(item.rejection_reason).trim());
+  if (item.sources?.length) lines.push('', '### Affected source', '',
+    ...item.sources.map(source => `- \`${source.label}\`${source.url ? ` (${source.url})` : ''}`));
+  if (item.cross_repo_context) lines.push('', '### Cross-repository context', '', String(item.cross_repo_context).trim());
+  return lines.join('\n');
+};
+
+function findingsClipboardText(items) {
+  const intro = 'Fix the security findings below. Work through each one, verify the issue in the source, apply the smallest safe fix, and add or update tests where practical. Keep each finding ID in your summary of changes.';
+  return [intro, `Findings: ${items.length}`, ...items.map(findingBlocks)].join('\n\n');
+}
+
+async function writeClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch {}
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch {}
+  area.remove();
+  return copied;
+}
+
 function storedToken() {
   try {
     const saved = localStorage.getItem(storageKey);
@@ -621,7 +661,7 @@ function deletionSummary(repo, result) {
 
 const findingFilterValues = new Set(['active', 'all', ...reviewOrder, ...Object.keys(findingStates)]);
 
-function Records({ data, busy, change, request, message }) {
+function Records({ data, busy, change, request, message, notify }) {
   const defaultSort = [{columnId: findingsPage ? 'created_at' : 'repo', direction: findingsPage ? 'desc' : 'asc'}];
   const [view, setView] = useListQuery();
   const query = view.q || '';
@@ -635,6 +675,8 @@ function Records({ data, busy, change, request, message }) {
   const [deleting, setDeleting] = useState(null);
   const [deleteAttempt, setDeleteAttempt] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [copyFallback, setCopyFallback] = useState(null);
   const [confirm, confirmDialog] = useConfirmDialog();
   const edited = editing && data.projects.find(r => r.repo === editing && r.visibility !== 'Unlisted');
   const inspected = inspecting && data.projects.find(r => r.repo === inspecting);
@@ -734,6 +776,11 @@ function Records({ data, busy, change, request, message }) {
     || (filter === 'active' ? activeFinding(r) : r.review === filter || r.state === filter);
   const rows = (findingsPage ? data.findings : data.projects).filter(r => statusMatches(r) && [r.repo, r.title, r.id, r.severity, r.confidence].some(v => v?.toLowerCase().includes(search)))
     .sort((a, b) => compareGridRows(a, b, sortOrder, sortValues, idFor));
+  const selectedSet = new Set(selectedIds);
+  const selectedFindings = findingsPage ? rows.filter(r => selectedSet.has(idFor(r))) : [];
+  const dismissable = selectedFindings.filter(r => r.review === 'open');
+  const restorable = selectedFindings.filter(r => r.review === 'irrelevant');
+  const allSelected = findingsPage && rows.length > 0 && selectedFindings.length === rows.length;
   const pages = Math.max(1, Math.ceil(rows.length / 20));
   const current = Math.min(page, pages);
   useEffect(() => {
@@ -742,8 +789,51 @@ function Records({ data, busy, change, request, message }) {
   useEffect(() => {
     if (view.filter && !findingFilterValues.has(view.filter)) setView({filter: null});
   }, [view.filter, setView]);
+  useEffect(() => {
+    const valid = new Set(rows.map(idFor));
+    setSelectedIds(ids => ids.some(id => !valid.has(id)) ? ids.filter(id => valid.has(id)) : ids);
+  }, [rows]);
+  function toggleSelectAll() {
+    setSelectedIds(allSelected ? [] : rows.map(idFor));
+  }
+  async function copySelected() {
+    if (!selectedFindings.length) return;
+    const text = findingsClipboardText(selectedFindings);
+    if (await writeClipboard(text)) {
+      notify({text: `Copied ${selectedFindings.length} finding${selectedFindings.length === 1 ? '' : 's'} to the clipboard.`});
+    } else {
+      setCopyFallback(text);
+      notify({error: true, text: 'Automatic clipboard access was blocked. Copy the text from the dialog.'});
+    }
+  }
+  async function reviewSelected(decision) {
+    const targets = selectedFindings.filter(r => r.review === (decision === 'irrelevant' ? 'open' : 'irrelevant'));
+    if (!targets.length) return;
+    const ok = await change('/api/review/batch', {
+      items: targets.map(r => ({repo: r.repo, id: r.id})),
+      decision,
+    }, result => {
+      const changed = result.updated?.length || 0;
+      const skipped = result.skipped?.length || 0;
+      const verb = decision === 'irrelevant' ? 'Dismissed' : 'Restored';
+      if (!changed && skipped) return `No findings changed. ${skipped} could not be ${decision === 'irrelevant' ? 'dismissed' : 'restored'}.`;
+      return `${verb} ${changed} finding${changed === 1 ? '' : 's'}${skipped ? `; skipped ${skipped} already submitted or unavailable` : ''}.`;
+    });
+    if (ok) {
+      const targetKeys = new Set(targets.map(idFor));
+      setSelectedIds(ids => ids.filter(id => !targetKeys.has(id)));
+    }
+  }
   const label = findingsPage ? 'Findings' : 'Projects';
   const detailsPanel = {expandedRowIds: expanded, onExpandedRowIdsChange: setExpanded, getContent: item => <FindingDetail key={idFor(item)} item={item} busy={busy} change={change} request={request}/>};
+  const batchBar = findingsPage && selectedFindings.length > 0 ? <div className="batch-bar" role="region" aria-label="Selected findings">
+    <span className="batch-count">{selectedFindings.length} selected</span>
+    <Button variant="secondary" onClick={copySelected}>Copy findings</Button>
+    {dismissable.length > 0 && <Button variant="secondary" data-color="danger" disabled={busy} onClick={() => reviewSelected('irrelevant')}>Dismiss selected</Button>}
+    {restorable.length > 0 && <Button variant="secondary" disabled={busy} onClick={() => reviewSelected('open')}>Restore selected</Button>}
+    <span className="finding-actions-spacer"/>
+    <Button variant="tertiary" onClick={() => setSelectedIds([])}>Clear selection</Button>
+  </div> : null;
   return <>
     {findingsPage && <PatchJobs jobs={data.patch_jobs} query={query} change={change} busy={busy}/>}
     <Panel title={findingsPage ? `${rows.length} findings` : 'Project pool'}
@@ -751,18 +841,25 @@ function Records({ data, busy, change, request, message }) {
     action={!findingsPage && <SpendTotal amount={data.total_spend_usd}/>}>
     <FilterableGrid label={label} className={findingsPage ? undefined : 'project-grid'} query={query}
       onQueryChange={q => setView({q: q.trim() ? q : null, page: null})} data={rows.slice((current - 1) * 20, current * 20)} columns={gridColumns}
-      filters={findingsPage && <Select size="small" label="Filter findings" hideLabel value={filter}
-        onChange={e => setView({filter: e.target.value === 'active' ? null : e.target.value, page: null})}>
-        <option value="active">Active findings</option>
-        <option value="all">All statuses</option>
-        <optgroup label="GitHub">{reviewOrder.map(key => <option value={key} key={key}>{reviewNames[key]}</option>)}</optgroup>
-        <optgroup label="Scan result">{Object.entries(findingStates).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</optgroup>
-      </Select>}
+      {...(findingsPage && {selection: {mode: 'multiple', selectedRowIds: selectedIds,
+        onSelectedRowIdsChange: setSelectedIds, enableRowSelection: true}, batchBar})}
+      filters={findingsPage && <>
+        <Select size="small" label="Filter findings" hideLabel value={filter}
+          onChange={e => setView({filter: e.target.value === 'active' ? null : e.target.value, page: null})}>
+          <option value="active">Active findings</option>
+          <option value="all">All statuses</option>
+          <optgroup label="GitHub">{reviewOrder.map(key => <option value={key} key={key}>{reviewNames[key]}</option>)}</optgroup>
+          <optgroup label="Scan result">{Object.entries(findingStates).map(([key, text]) => <option value={key} key={key}>{text}</option>)}</optgroup>
+        </Select>
+        <Button size="small" variant="tertiary" disabled={!rows.length} onClick={toggleSelectAll}>
+          {allSelected ? 'Deselect all' : `Select all (${rows.length})`}
+        </Button>
+      </>}
       defaultSettings={gridDefaults(gridColumns)} getRowId={idFor} tableProps={{layout: 'fixed', sorting: {sortOrder,
         onSortOrderChange: value => {
           const next = sortParam(value);
           setView({sort: next === sortParam(defaultSort) ? null : next, page: null});
-        }}, ...(findingsPage && {detailsPanel}), emptyContent: `No matching ${label.toLowerCase()}.`}} />
+        }}, ...(findingsPage && {detailsPanel, selectionTrigger: 'control'}), emptyContent: `No matching ${label.toLowerCase()}.`}} />
     {pages > 1 && <Pagination className="findings-pagination" page={current} count={pages} onPageChange={value => setView({page: value > 1 ? value : null})} srHeading={{tag: 'h2', text: 'Record pages'}} />}
     {!findingsPage && serviceDown && <BodyShort size="small" className="muted table-note">The scanner service is not running, so targets cannot be started from here. Start it with: systemctl --user start tokens-4-patches-scan.service</BodyShort>}
     {!findingsPage && <form className="form-row add-target" onSubmit={async e => {e.preventDefault(); if (await updatePool(target.trim(), 'add')) setTarget('');}}>
@@ -786,6 +883,20 @@ function Records({ data, busy, change, request, message }) {
         </div></Dialog.Body>
         <Dialog.Footer>
           <Button variant="danger" disabled={busy} onClick={() => deleteTarget(removedRow.repo)}>Delete permanently</Button>
+        </Dialog.Footer>
+      </Dialog.Popup>
+    </Dialog>}
+    {copyFallback !== null && <Dialog open onOpenChange={open => {if (!open) setCopyFallback(null);}}>
+      <Dialog.Popup width="large">
+        <Dialog.Header>
+          <Dialog.Title>Copy findings</Dialog.Title>
+          <Dialog.Description>Automatic clipboard access was blocked. Select all of the text below and copy it.</Dialog.Description>
+        </Dialog.Header>
+        <Dialog.Body>
+          <Textarea label="Findings text" readOnly rows={16} value={copyFallback} onFocus={e => e.target.select()}/>
+        </Dialog.Body>
+        <Dialog.Footer>
+          <Button onClick={() => setCopyFallback(null)}>Close</Button>
         </Dialog.Footer>
       </Dialog.Popup>
     </Dialog>}
@@ -1007,7 +1118,7 @@ function Desk() {
     <PageIntro title={title} description={findingsPage ? 'Review saved findings, submissions and patch progress.' : 'Manage targets, visibility and access to private advisories.'}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message}/>{!findingsPage && <ExpansionCard className="settings-accordion" aria-label="Settings">
+      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message} notify={setMessage}/>{!findingsPage && <ExpansionCard className="settings-accordion" aria-label="Settings">
         <ExpansionCard.Header>
           <ExpansionCard.Title>Settings</ExpansionCard.Title>
         </ExpansionCard.Header>

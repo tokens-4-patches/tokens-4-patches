@@ -221,7 +221,20 @@ body { margin: 0; }
 .grid-date { white-space: nowrap; }
 .toolbar { display: flex; align-items: center; gap: var(--ax-space-12) var(--ax-space-24); flex-wrap: wrap; margin-bottom: var(--ax-space-16); }
 .toolbar .search { flex: 1 1 12rem; max-width: 22rem; }
+.toolbar-filters { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ax-space-8); }
 .table-preferences { margin-inline-start: auto; }
+.batch-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ax-space-8) var(--ax-space-12);
+  margin-bottom: var(--ax-space-16);
+  padding: var(--ax-space-12) var(--ax-space-16);
+  border: 1px solid var(--ax-border-accent-subtle);
+  border-radius: var(--ax-radius-8);
+  background: var(--ax-bg-accent-soft);
+}
+.batch-count { font-weight: 600; margin-inline-end: var(--ax-space-4); }
 
 .scan-overview {
   --schedule-ink: var(--ax-text-accent);

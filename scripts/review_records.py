@@ -402,3 +402,50 @@ def set_decision(root, db, repo, fid, decision):
         else:
             data = json.dumps({'status': decision, 'at': datetime.now(timezone.utc).isoformat()})
             conn.execute('INSERT INTO reviews VALUES (?, ?) ON CONFLICT(finding_key) DO UPDATE SET data=excluded.data', (key, data))
+
+
+def set_decisions(root, db, items, decision):
+    """Apply one reversible decision to many findings in one transaction.
+
+    Findings that already have a submitted or uncertain submission are skipped
+    rather than aborting the batch, so the operator can select a mixed page and
+    still dismiss everything that GitHub has not seen yet.
+    """
+    if decision not in ('open', 'irrelevant') or not isinstance(items, list) or not items:
+        raise ValueError('Unknown or ambiguous finding or decision')
+    pairs, seen = [], set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError('Unknown or ambiguous finding or decision')
+        repo, fid = item.get('repo'), item.get('id')
+        if not isinstance(repo, str) or not isinstance(fid, str):
+            raise ValueError('Unknown or ambiguous finding or decision')
+        pair = (repo, fid)
+        if pair not in seen:
+            seen.add(pair)
+            pairs.append(pair)
+    counts = Counter((r['repo'], r['id']) for r in saved_findings(root))
+    updated, skipped = [], []
+    for repo, fid in pairs:
+        if counts[(repo, fid)] != 1:
+            skipped.append({'repo': repo, 'id': fid, 'reason': 'unavailable'})
+    valid = [pair for pair in pairs if counts[pair] == 1]
+    db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute('PRAGMA trusted_schema=OFF')
+        conn.execute('BEGIN IMMEDIATE')
+        submissions = ledger(conn, 'submissions')
+        conn.execute('CREATE TABLE IF NOT EXISTS reviews (finding_key TEXT PRIMARY KEY, data TEXT NOT NULL)')
+        at = datetime.now(timezone.utc).isoformat()
+        for repo, fid in valid:
+            key = f'{repo}#{fid}'
+            if submissions.get(key, {}).get('status') in ('submitted', 'in_flight', 'uncertain'):
+                skipped.append({'repo': repo, 'id': fid, 'reason': 'submitted'})
+                continue
+            if decision == 'open':
+                conn.execute('DELETE FROM reviews WHERE finding_key=?', (key,))
+            else:
+                data = json.dumps({'status': decision, 'at': at})
+                conn.execute('INSERT INTO reviews VALUES (?, ?) ON CONFLICT(finding_key) DO UPDATE SET data=excluded.data', (key, data))
+            updated.append({'repo': repo, 'id': fid})
+    return {'updated': updated, 'skipped': skipped}
