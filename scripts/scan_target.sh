@@ -163,9 +163,19 @@ for p in $phases; do
   # services lazily, once, immediately before the first validation phase.
   if [[ "$p" == 4 || "$p" == 5 ]]; then start_context_services || true; fi
   # Saved phase models are already entrypoint-qualified, in priority order.
-  read -r -a chain <<< "${phase_models[$p]:-}"
+  # Resolve them through the provider allowlist and fallback policy before
+  # trying any model.
+  if [[ -n "${phase_models[$p]:-}" ]]; then
+    read -r -a raw_chain <<< "${phase_models[$p]}"
+  else
+    read -r -a raw_chain <<< "$(printf '%s' "$CODECOME_MODELS" | tr '\n' ' ')"
+  fi
+  resolved_chain="$(python3 "$APP/scripts/model_config.py" --config "$ROOT/config/model.txt" \
+    resolve "${raw_chain[@]}" 2>/dev/null || true)"
+  read -r -a chain <<< "$(printf '%s' "$resolved_chain" | tr '\n' ' ')"
   if (( ${#chain[@]} == 0 )); then
-    read -r -a chain <<< "$(printf '%s' "$CODECOME_MODELS" | tr '\n' ' ')"
+    log "phase $p has no allowed provider/model; stopping (workspace kept for inspection)"
+    exit 1
   fi
   phase_ok=0 keyed=0 attempt=0
   for phase_model in "${chain[@]}"; do

@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { BodyShort, Button, Heading, Popover, Select, TextField } from '@navikt/ds-react';
+import { BodyShort, Button, Checkbox, Heading, Popover, Select, TextField } from '@navikt/ds-react';
 import { Timestamp, useConfirmDialog } from './shared';
 import { AutosaveStatus, useAutosave } from './autosave.jsx';
 import './winnow-combobox.css';
@@ -35,8 +35,12 @@ const POLL_MS = 5000;
 const MAX_QUIET_POLLS = 60;
 const EMPTY = {models: []};
 const ENV_FILE = '${XDG_CONFIG_HOME:-$HOME/.config}/tokens-4-patches/.env';
+const ALL_PROVIDERS = entrypoints.map(item => item.id);
 
-const CatalogContext = createContext({entries: {}, catalog: {providers: {}}, error: '', check: async () => {}});
+const CatalogContext = createContext({
+  entries: {}, catalog: {providers: {}}, error: '', check: async () => {},
+  allowedProviders: ALL_PROVIDERS, policy: {allowed_providers: ALL_PROVIDERS, fallback_models: []},
+});
 
 /** Split ``entrypoint/model``.  Anything else is a bare OpenRouter slug. */
 export function splitModel(value) {
@@ -54,7 +58,7 @@ export function modelChain(value) {
   return [...new Set(values.map(item => String(item || '').trim()).filter(Boolean))];
 }
 
-export function ModelCatalogProvider({request, children}) {
+export function ModelCatalogProvider({request, policy, children}) {
   const [catalog, setCatalog] = useState({providers: {}}), [error, setError] = useState('');
   const loadedAt = useRef(0), quietPolls = useRef(0), signature = useRef(''), pending = useRef(false);
   const requestRef = useRef(request);
@@ -90,7 +94,13 @@ export function ModelCatalogProvider({request, children}) {
     pending.current = !entries.length || entries.some(entry => !entry.models.length && !entry.error && !entry.waiting_for_key);
   }, [catalog]);
   const entries = useMemo(() => Object.fromEntries(Object.entries(catalog.providers || {}).map(([id, entry]) => [id, entry])), [catalog]);
-  const value = useMemo(() => ({entries, catalog, error, check: () => load()}), [entries, catalog, error, load]);
+  const allowedProviders = useMemo(() => {
+    const allowed = policy?.allowed_providers;
+    return Array.isArray(allowed) ? allowed : ALL_PROVIDERS;
+  }, [policy]);
+  const value = useMemo(() => ({
+    entries, catalog, error, check: () => load(), allowedProviders, policy: policy || {allowed_providers: allowedProviders, fallback_models: []},
+  }), [entries, catalog, error, load, allowedProviders, policy]);
   return <CatalogContext.Provider value={value}>{children}</CatalogContext.Provider>;
 }
 
@@ -100,15 +110,18 @@ function optionLabel(entrypoint, model) {
   return model.name && model.name !== model.id ? model.name : model.id;
 }
 
-function buildOptions(entries) {
-  return entrypoints.flatMap(entrypoint => (entries[entrypoint.id]?.models || []).map(model => ({
-    value: `${entrypoint.id}/${model.id}`,
-    label: optionLabel(entrypoint, model),
-    chipLabel: `${entrypoint.id} · ${optionLabel(entrypoint, model)}`,
-    group: entrypoint.label,
-    description: model.id,
-    keywords: `${entrypoint.label} ${entrypoint.id} ${model.id} ${model.name || ''}`,
-  })));
+function buildOptions(entries, allowedProviders = ALL_PROVIDERS, subscriptionOnly = false) {
+  const allowed = new Set(allowedProviders);
+  return entrypoints
+    .filter(entrypoint => allowed.has(entrypoint.id) && (!subscriptionOnly || entrypoint.id !== 'openrouter'))
+    .flatMap(entrypoint => (entries[entrypoint.id]?.models || []).map(model => ({
+      value: `${entrypoint.id}/${model.id}`,
+      label: optionLabel(entrypoint, model),
+      chipLabel: `${entrypoint.id} · ${optionLabel(entrypoint, model)}`,
+      group: entrypoint.label,
+      description: model.id,
+      keywords: `${entrypoint.label} ${entrypoint.id} ${model.id} ${model.name || ''}`,
+    })));
 }
 
 export function ModelCatalogStatus() {
@@ -153,16 +166,21 @@ export function ModelCatalogStatus() {
   </>;
 }
 
-function createdOption(text) {
+function createdOption(text, allowedProviders = ALL_PROVIDERS, subscriptionOnly = false) {
   const value = String(text || '').trim();
   if (!value) return false;
+  const allowed = new Set(allowedProviders);
+  const permit = entrypoint => allowed.has(entrypoint.id) && (!subscriptionOnly || entrypoint.id !== 'openrouter');
   const known = entrypoints.find(entrypoint => value === entrypoint.id || value.startsWith(`${entrypoint.id}/`));
   if (known && value.slice(known.id.length + 1)) {
+    if (!permit(known)) return false;
     return {value, label: value, chipLabel: `${known.id} · ${value.slice(known.id.length + 1)}`,
       group: known.label, description: value.slice(known.id.length + 1)};
   }
   if (value.includes('/')) {
     // An OpenRouter id such as ``deepseek/deepseek-v4.1-flash-1017``.
+    const fallback = entrypoints.find(entrypoint => entrypoint.id === DEFAULT_ENTRYPOINT);
+    if (!fallback || !permit(fallback)) return false;
     return {value: `${DEFAULT_ENTRYPOINT}/${value}`, label: value, chipLabel: `${DEFAULT_ENTRYPOINT} · ${value}`,
       group: entrypoints[0].label, description: value};
   }
@@ -174,12 +192,15 @@ function createdOption(text) {
  * their order and newly selected models append.  Removing and re-adding a chip
  * is how a priority is changed today.
  */
-export function ModelPicker({value, onChange, label, description, className = '', showChain = true, ...props}) {
-  const {entries} = useModelCatalog();
+export function ModelPicker({value, onChange, label, description, className = '', showChain = true, subscriptionOnly = false, allowedProviders: allowedOverride, ...props}) {
+  const {entries, allowedProviders: contextAllowed} = useModelCatalog();
+  const allowedProviders = allowedOverride || contextAllowed;
   const values = useMemo(() => modelChain(value), [value]);
   const field = useRef(null);
   const syncing = useRef(false);
-  const options = useMemo(() => buildOptions(entries), [entries]);
+  const allowedKey = allowedProviders.join(',');
+  const options = useMemo(() => buildOptions(entries, allowedProviders, subscriptionOnly),
+    [entries, allowedKey, subscriptionOnly]);
   const change = useRef(onChange);
   change.current = onChange;
 
@@ -199,7 +220,7 @@ export function ModelPicker({value, onChange, label, description, className = ''
       remove: name => `Remove ${name}`,
       selectedCount: count => `${count} selected`,
     };
-    el.createValue = createdOption;
+    el.createValue = query => createdOption(query, allowedProviders, subscriptionOnly);
     el.options = options;
     const handler = event => {
       if (syncing.current) return;
@@ -208,7 +229,7 @@ export function ModelPicker({value, onChange, label, description, className = ''
     };
     el.addEventListener('change', handler);
     return () => el.removeEventListener('change', handler);
-  }, [options, description]);
+  }, [options, description, allowedKey, subscriptionOnly]);
 
   useEffect(() => {
     const el = field.current;
@@ -293,6 +314,42 @@ function BillingForm({entrypoint, plan = {}, change}) {
         ? 'Z.AI meters credits from input, cached input and output tokens; off-peak use costs half.'
         : 'OpenCode Go meters the model\'s list-price usage against the plan allowance.'}
     </BodyShort>}
+  </div>;
+}
+
+export function ModelPolicySettings({saved, change}) {
+  const savedAllowed = useMemo(() => {
+    const allowed = Array.isArray(saved?.allowed_providers) ? saved.allowed_providers : ALL_PROVIDERS;
+    return entrypoints.map(entrypoint => entrypoint.id).filter(id => allowed.includes(id));
+  }, [saved?.allowed_providers?.join(',')]);
+  const savedFallback = useMemo(() => modelChain(saved?.fallback_models), [JSON.stringify(saved?.fallback_models || [])]);
+  const [allowed, setAllowed] = useState(savedAllowed);
+  const [fallback, setFallback] = useState(savedFallback);
+  useEffect(() => {setAllowed(savedAllowed);}, [savedAllowed]);
+  useEffect(() => {setFallback(savedFallback);}, [savedFallback]);
+  const initial = useMemo(() => ({allowed_providers: savedAllowed, fallback_models: savedFallback}),
+    [savedAllowed, savedFallback]);
+  const current = useMemo(() => ({allowed_providers: allowed, fallback_models: fallback}), [allowed, fallback]);
+  const status = useAutosave(current, initial, value => change('/api/model-policy', value, null));
+  function toggle(providerId, checked) {
+    const next = checked
+      ? entrypoints.map(entrypoint => entrypoint.id).filter(id => id === providerId || allowed.includes(id))
+      : allowed.filter(id => id !== providerId);
+    setAllowed(next);
+    if (!checked) setFallback(fallback.filter(model => splitModel(model).entrypoint !== providerId));
+  }
+  return <div className="model-policy-settings stack">
+    <div className="provider-policy-list">{entrypoints.map(entrypoint =>
+      <Checkbox key={entrypoint.id} checked={allowed.includes(entrypoint.id)}
+        onChange={event => toggle(entrypoint.id, event.target.checked)}
+        description={entrypoint.id === 'openrouter'
+          ? 'Pay-as-you-go API tokens. Never used as a fallback.'
+          : 'Subscription plan models. Can be selected and used as fallback.'}>
+        {entrypoint.label}
+      </Checkbox>)}</div>
+    <ModelPicker label="Fallback models" subscriptionOnly allowedProviders={allowed} value={fallback} onChange={setFallback}
+      description="Tried in order when the selected model fails. Only allowed subscription entrypoints are eligible; pay-as-you-go OpenRouter is never used as a fallback."/>
+    <AutosaveStatus status={status}/>
   </div>;
 }
 

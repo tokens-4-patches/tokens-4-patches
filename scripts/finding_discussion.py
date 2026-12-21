@@ -238,18 +238,14 @@ def ask(root, row, question, models=None):
         raise DiscussionError("The finding's scan workspace is no longer available.")
 
     try:
-        chain = model_config.normalize_chain(models)
-        if not chain:
-            chain = model_config.normalize_chain(row.get("run_model")) or model_config.effective_chain(None)
+        selected = model_config.normalize_chain(models)
+        if not selected:
+            selected = model_config.normalize_chain(row.get("run_model"))
+        chain = model_config.resolve_chain(selected or [], root=root)
+    except model_config.ModelPolicyError as exc:
+        raise DiscussionError(str(exc)) from None
     except ValueError:
         raise DiscussionError("Choose a valid agent model.") from None
-    model = chain[0]
-    entrypoint = providers.PROVIDERS.get(model_config.parse(model)[0])
-    if entrypoint is None:
-        raise DiscussionError("Choose a valid agent model.")
-    credential = providers.key(entrypoint, root) or providers.env_file_key(entrypoint)
-    if not credential:
-        raise DiscussionError(f"Add an API key for {entrypoint.label} before asking the finding agent.")
 
     binary = patch_agent.find_binary(Path(root) / "state")
     if binary is None:
@@ -288,26 +284,50 @@ def ask(root, row, question, models=None):
                   "external_directory": "deny"}
     prompt = Path(__file__).with_name("finding-agent.md").read_text(encoding="utf-8")
     config = {"permission": permission, "agent": {AGENT: {"mode": "primary", "prompt": prompt}}, "plugin": []}
-    env = {"PATH": os.defpath, "HOME": str(agent_dir), entrypoint.key_env: credential,
-           "OPENCODE_CONFIG_CONTENT": json.dumps(config), "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
-    for name in ("data", "config", "state", "cache"):
-        env[f"XDG_{name.upper()}_HOME"] = str(agent_dir / name)
-    command = [str(binary.resolve()), "run", "--pure", "--format", "json", "--dir", str(work),
-               "--agent", AGENT, "--model", model, "--title", "Finding discussion"]
-    session = _last_session(events)
-    if session:
-        command.extend(["--session", session])
-    try:
-        with events.open("ab") as stream:
-            if events.stat().st_size:
-                stream.write(b"\n")
-            stream.flush()
-            subprocess.run([*command, message], cwd=work, env=env, stdin=subprocess.DEVNULL,
-                           stdout=stream, stderr=subprocess.DEVNULL, check=True, timeout=240)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        if not artifact.is_file():
-            raise AgentUnavailable("The finding agent stopped before answering. Try again.") from None
-    reply, summary, remediation = _artifact(agent_dir)
+    last_error = None
+    missing_label = None
+    model = None
+    reply = summary = remediation = None
+    for candidate in chain:
+        entrypoint = providers.PROVIDERS.get(model_config.parse(candidate)[0])
+        if entrypoint is None:
+            continue
+        credential = providers.key(entrypoint, root) or providers.env_file_key(entrypoint)
+        if not credential:
+            missing_label = missing_label or entrypoint.label
+            continue
+        artifact.unlink(missing_ok=True)
+        env = {"PATH": os.defpath, "HOME": str(agent_dir), entrypoint.key_env: credential,
+               "OPENCODE_CONFIG_CONTENT": json.dumps(config), "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
+        for name in ("data", "config", "state", "cache"):
+            env[f"XDG_{name.upper()}_HOME"] = str(agent_dir / name)
+        command = [str(binary.resolve()), "run", "--pure", "--format", "json", "--dir", str(work),
+                   "--agent", AGENT, "--model", candidate, "--title", "Finding discussion"]
+        session = _last_session(events)
+        if session:
+            command.extend(["--session", session])
+        try:
+            with events.open("ab") as stream:
+                if events.stat().st_size:
+                    stream.write(b"\n")
+                stream.flush()
+                subprocess.run([*command, message], cwd=work, env=env, stdin=subprocess.DEVNULL,
+                               stdout=stream, stderr=subprocess.DEVNULL, check=True, timeout=240)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if not artifact.is_file():
+                last_error = AgentUnavailable("The finding agent stopped before answering. Try again.")
+                continue
+        try:
+            reply, summary, remediation = _artifact(agent_dir)
+        except DiscussionError as exc:
+            last_error = exc
+            continue
+        model = candidate
+        break
+    if model is None:
+        if last_error is not None:
+            raise last_error
+        raise DiscussionError(f"Add an API key for {missing_label or 'the selected entrypoint'} before asking the finding agent.")
 
     record = one(root, key)
     record = _clean_record(record)

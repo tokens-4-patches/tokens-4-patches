@@ -52,8 +52,8 @@ SUBMISSION_ROUTES = frozenset({'/api/submission/preview', '/api/submission/send'
 FINDING_ROUTES = frozenset({'/api/finding/ask', '/api/finding/apply'})
 WRITE_ROUTES = SUBMISSION_ROUTES | FINDING_ROUTES | {
     '/api/review', '/api/review/batch', '/api/visibility', '/api/github-token', '/api/targets', '/api/patch-model',
-    '/api/scan-model', '/api/provider-keys', '/api/provider-billing', '/api/report-stages', '/api/run', '/api/resume',
-    '/api/patch-retry', '/api/relations',
+    '/api/scan-model', '/api/model-policy', '/api/provider-policy', '/api/provider-keys', '/api/provider-billing',
+    '/api/report-stages', '/api/run', '/api/resume', '/api/patch-retry', '/api/relations',
 }
 API_ROUTES = WRITE_ROUTES | {'/api/inventory', '/api/models', '/api/finding/discussion'}
 SECTIONS = {
@@ -346,9 +346,20 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     repo = body['repo']
                     if repo is not None and (not isinstance(repo, str) or repo not in parse(config.read_text())):
                         raise ValueError
-                    model_config.save(model_config.patch_model_path(repo), _models_body(body))
+                    model_config.save(model_config.patch_model_path(repo), _models_body(body), root=data_root)
                 elif self.path == '/api/scan-model':
-                    model_config.save(data_root / 'config/model.txt', _models_body(body))
+                    model_config.save(data_root / 'config/model.txt', _models_body(body), root=data_root)
+                elif self.path in ('/api/model-policy', '/api/provider-policy'):
+                    if not isinstance(body, dict):
+                        raise ValueError('Choose allowed entrypoints and fallback models.')
+                    options = {}
+                    if 'allowed_providers' in body:
+                        options['allowed_providers'] = body['allowed_providers']
+                    if 'fallback_models' in body:
+                        options['fallback_models'] = body['fallback_models']
+                    if not options:
+                        raise ValueError('Choose allowed entrypoints or fallback models.')
+                    model_config.save_policy(data_root, **options)
                 elif self.path == '/api/provider-keys':
                     providers.store(data_root, body['provider'], body['key'])
                 elif self.path == '/api/provider-billing':
@@ -390,12 +401,17 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                 return self.respond(409, str(exc).encode(), 'text/plain')
             except (target_purge.PurgeError, scan_request.RequestError) as exc:
                 return self.respond(409, str(exc).encode(), 'text/plain')
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError) as exc:
                 if self.path == '/api/github-token':
                     return self.respond(400, b'Enter a GitHub token of 16 to 512 characters without spaces.', 'text/plain')
                 if self.path == '/api/targets':
                     return self.respond(400, b'Enter owner/name or a GitHub repository URL.', 'text/plain')
+                if self.path in ('/api/model-policy', '/api/provider-policy'):
+                    message = str(exc) if isinstance(exc, model_config.ModelPolicyError) else 'Choose allowed entrypoints and subscription-only fallback models.'
+                    return self.respond(400, message.encode(), 'text/plain')
                 if self.path in ('/api/patch-model', '/api/scan-model'):
+                    if isinstance(exc, model_config.ModelPolicyError):
+                        return self.respond(400, str(exc).encode(), 'text/plain')
                     return self.respond(400, b'Use entrypoint/model, for example openrouter/author/model, zai-coding-plan/glm-5.4 or opencode-go/deepseek-v4.1-flash, or clear the list to inherit.', 'text/plain')
                 if self.path == '/api/provider-keys':
                     return self.respond(400, b'Enter an API key of 8 to 512 characters without whitespace.', 'text/plain')
@@ -454,6 +470,7 @@ def make_server(db_path=None, port=8766, review_host=None, data_root=None, token
                     records['opencode_go_usage'] = opencode_go_usage.read_snapshot(data_root)
                     records['providers'] = providers.status(data_root)
                     records['provider_billing'] = providers.billing(data_root)
+                    records['model_policy'] = model_config.describe_policy(data_root)
                     records['patch_jobs'] = patch_jobs(jobs)
                     return json.dumps(records).encode()
 

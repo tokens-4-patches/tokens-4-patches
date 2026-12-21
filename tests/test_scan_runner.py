@@ -264,6 +264,58 @@ exit 0
         self.assertEqual(calls, [['openrouter/vendor/limit', 'phase-1']])
         self.assertIn('not a provider limit', result.stderr)
 
+    def test_a_provider_policy_limits_the_scan_and_falls_back_only_to_a_subscription(self):
+        (self.root / 'config/model.txt').write_text('zai-coding-plan/glm-5.4\n')
+        (self.root / 'config/model-policy.json').write_text(json.dumps({
+            'allowed_providers': ['zai-coding-plan', 'opencode-go'],
+            'fallback_models': ['opencode-go/deepseek-v4.1-flash'],
+        }))
+        model_log = self.home / 'models.log'
+        env_log = self.home / 'env.log'
+        (self.home / 'bin/make').write_text(
+            '#!/bin/sh\n'
+            'set -e\n'
+            'printf "%s\\t%s\\n" "${CODECOME_MODEL:-}" "$*" >> "$MAKE_LOG"\n'
+            'if [ -n "${OPENROUTER_API_KEY:-}" ]; then echo leaked >> "$ENV_LOG"; fi\n'
+            'for target in "$@"; do\n'
+            '  if [ "$target" = init ]; then\n'
+            '    mkdir -p .venv/bin .tools/codeql/linux64/current\n'
+            '    printf "#!/bin/sh\\n" > .venv/bin/python3; chmod +x .venv/bin/python3\n'
+            '    printf "#!/bin/sh\\n" > .tools/codeql/linux64/current/codeql; chmod +x .tools/codeql/linux64/current/codeql\n'
+            '  fi\n'
+            'done\n'
+            'case "$*" in *phase-1*)\n'
+            '  if [ "${CODECOME_MODEL:-}" = "zai-coding-plan/glm-5.4" ]; then\n'
+            '    mkdir -p tmp\n'
+            '    printf \'%s\\n\' \'{"type":"session.error","properties":{"error":{"data":{"statusCode":429,"message":"Usage limit reached"}}}}\' > "tmp/last-phase-1-$(date +%s%N).jsonl"\n'
+            '    exit 2\n'
+            '  fi\n'
+            'esac\n'
+            'exit 0\n')
+        (self.home / 'bin/make').chmod(0o755)
+        result = self.run_script('scan_target.sh', 'acme/web', '1', MAKE_LOG=str(model_log),
+                                 ENV_LOG=str(env_log), ZAI_API_KEY='zai-key',
+                                 OPENCODE_API_KEY='go-key', OPENROUTER_API_KEY='router-key')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [line.split('\t') for line in model_log.read_text().splitlines()]
+        self.assertEqual([call for call in calls if call[1] != 'init'],
+                         [['zai-coding-plan/glm-5.4', 'phase-1'],
+                          ['opencode-go/deepseek-v4.1-flash', 'phase-1']])
+        self.assertFalse(env_log.exists() and env_log.read_text().strip())
+        self.assertIn('trying the next model', result.stderr)
+
+        # An OpenRouter-only saved chain fails before spending instead of using the paid default.
+        (self.root / 'config/model.txt').write_text('openrouter/vendor/x\n')
+        (self.root / 'config/model-policy.json').write_text(json.dumps({
+            'allowed_providers': ['zai-coding-plan', 'opencode-go'], 'fallback_models': []}))
+        model_log.write_text('')
+        result = self.run_script('scan_target.sh', 'acme/web', '1', MAKE_LOG=str(model_log),
+                                 ZAI_API_KEY='zai-key', OPENCODE_API_KEY='go-key',
+                                 OPENROUTER_API_KEY='router-key')
+        self.assertEqual(result.returncode, 78)
+        self.assertIn('no allowed provider/model', result.stderr)
+        self.assertFalse(any('openrouter' in line for line in model_log.read_text().splitlines()))
+
     def test_each_phase_runs_with_the_key_of_its_own_provider(self):
         (self.root / 'config/scan-overrides.json').write_text(json.dumps(
             {'global_phase_models': {'1': 'zai-coding-plan/glm-5.4', '2': 'openrouter/vendor/router'}}))

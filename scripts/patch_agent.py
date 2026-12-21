@@ -165,7 +165,10 @@ def run(job_dir, workspace, binary, key, model, message, *, lock_fd=None):
     config = {"permission": permissions, "agent": {AGENT: {"mode": "primary", "prompt": agent_prompt}}, "plugin": []}
     # Only the key of the model's provider reaches the session, under the
     # name OpenCode reads for it (ZHIPU_API_KEY for the Z.AI Coding Plan).
-    model = model_config.effective(model)
+    model = model_config.normalize(model)
+    if not model:
+        raise ValueError("expected provider/model")
+    model_config.check_chain_allowed([model])
     env = {"PATH": os.defpath, "HOME": str(job_dir), providers.PROVIDERS[model_config.parse(model)[0]].key_env: key,
            "OPENCODE_CONFIG_CONTENT": json.dumps(config), "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
     for name in ("data", "config", "state", "cache"):

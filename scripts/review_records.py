@@ -372,6 +372,10 @@ def inventory(root, db, jobs=None):
                              model=model_config.load(model_config.patch_model_path(repo))))
     default_chain = model_config.load_chain(model_config.scan_model_path(root))
     try:
+        default_effective = model_config.resolve_chain(default_chain, root=root, allow_empty=True)
+    except (OSError, ValueError):
+        default_effective = []
+    try:
         usage = shutil.disk_usage(root)
         disk = {'used': usage.used, 'free': usage.free, 'total': usage.total}
     except OSError:
@@ -382,7 +386,7 @@ def inventory(root, db, jobs=None):
     except (OSError, ValueError):
         graph = {}
     return {'projects': projects, 'findings': rows, 'total_spend_usd': total_project_spend(spend),
-            'default_model': default_chain[0] if default_chain else '', 'disk': disk,
+            'default_model': default_effective[0] if default_effective else '', 'disk': disk,
             'relations': graph}
 
 

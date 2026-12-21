@@ -44,6 +44,8 @@ class Entrypoint:
     key_env: str
     # Model ids that make sense after the ``<entrypoint id>/`` prefix.
     model_pattern: re.Pattern
+    # OpenRouter bills per token; subscription entrypoints are prepaid plans.
+    pay_as_you_go: bool = False
 
 
 # Kept as an alias so older imports keep working while the UI says entrypoint.
@@ -57,6 +59,7 @@ PROVIDERS: dict[str, Entrypoint] = {
         secret_env="OPENROUTER_API_KEY",
         key_env="OPENROUTER_API_KEY",
         model_pattern=OPENROUTER_MODEL,
+        pay_as_you_go=True,
     ),
     "zai-coding-plan": Entrypoint(
         id="zai-coding-plan",
@@ -74,6 +77,18 @@ PROVIDERS: dict[str, Entrypoint] = {
     ),
 }
 ENTRYPOINTS = PROVIDERS
+
+
+def is_paid(provider_id: str) -> bool:
+    """Whether an entrypoint bills pay-as-you-go tokens (OpenRouter)."""
+    provider = PROVIDERS.get(provider_id)
+    return bool(provider and provider.pay_as_you_go)
+
+
+def is_subscription(provider_id: str) -> bool:
+    """Whether an entrypoint belongs to a prepaid subscription plan."""
+    provider = PROVIDERS.get(provider_id)
+    return bool(provider and not provider.pay_as_you_go)
 
 
 def split(model: str) -> tuple[str, str]:

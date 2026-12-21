@@ -58,6 +58,22 @@ elif [[ -n "$_saved_keys" ]]; then
 fi
 unset _saved_keys
 
+# Keep disallowed entrypoints out of the harness environment as well as out of
+# the model chains, so a disabled paid account cannot be used accidentally.
+if _allowed_providers="$(python3 "$APP/scripts/model_config.py" --config "$ROOT/config/model.txt" allowed-providers 2>/dev/null)"; then
+  for _provider_spec in \
+    'openrouter:OPENROUTER_API_KEY:OPENROUTER_API_KEY' \
+    'zai-coding-plan:ZAI_API_KEY:ZHIPU_API_KEY' \
+    'opencode-go:OPENCODE_API_KEY:OPENCODE_API_KEY'; do
+    IFS=: read -r _provider_id _secret_var _key_var <<< "$_provider_spec"
+    if ! grep -Fxq -- "$_provider_id" <<< "$_allowed_providers"; then
+      unset "$_secret_var" "$_key_var" 2>/dev/null || true
+    fi
+  done
+  unset _provider_spec _provider_id _secret_var _key_var
+fi
+unset _allowed_providers
+
 # Fail before anything is spent when the key for a model's entrypoint is missing.
 has_key() {
   case "$1" in
@@ -74,8 +90,21 @@ require_key() {
 }
 
 # One fallback chain for every phase unless a phase chain is saved. The model
-# module prints the entrypoint-qualified form CodeCome expects, one per line.
-CODECOME_MODELS="${CODECOME_MODELS:-$(python3 "$APP/scripts/model_config.py" --config "$ROOT/config/model.txt" show-chain)}"
+# module prints the entrypoint-qualified form CodeCome expects, one per line,
+# filtered by the provider allowlist and subscription-only fallback policy.
+_model_chain_source="${CODECOME_MODELS:-}"
+if [[ -z "$_model_chain_source" ]]; then
+  _model_chain_source="$(python3 "$APP/scripts/model_config.py" --config "$ROOT/config/model.txt" show-chain 2>/dev/null || true)"
+fi
+if [[ -z "$_model_chain_source" ]]; then
+  die "no allowed provider/model is configured; choose an allowed entrypoint and fallback in Settings → Provider access" "$UNAVAILABLE"
+fi
+read -r -a _selected_models <<< "$(printf '%s' "$_model_chain_source" | tr '\n' ' ')"
+CODECOME_MODELS="$(python3 "$APP/scripts/model_config.py" --config "$ROOT/config/model.txt" resolve "${_selected_models[@]}" 2>/dev/null || true)"
+unset _model_chain_source _selected_models
+if [[ -z "$CODECOME_MODELS" ]]; then
+  die "no allowed provider/model is configured; choose an allowed entrypoint and fallback in Settings → Provider access" "$UNAVAILABLE"
+fi
 CODECOME_MODEL="${CODECOME_MODELS%%$'\n'*}"
 
 # CodeCome targets OpenCode 1.x (>=1.14.50), while the interactive OpenCode

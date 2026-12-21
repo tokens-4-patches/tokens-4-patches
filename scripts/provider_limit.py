@@ -31,6 +31,26 @@ LIMIT_MARKERS = (
     "insufficient credit",
     "out of credits",
     "credit balance",
+    # Provider/model availability failures are retried on the fallback chain.
+    "unauthorized",
+    "invalid api key",
+    "authentication failed",
+    "model not found",
+    "model unavailable",
+    "model is not available",
+    "not available for your plan",
+    "provider unavailable",
+    "provider error",
+    "provider failed",
+    "provider overloaded",
+    "overloaded",
+    "service unavailable",
+    "internal server error",
+    "bad gateway",
+    "gateway timeout",
+    "connection refused",
+    "connection error",
+    "network error",
 )
 
 
@@ -63,7 +83,8 @@ def is_limit(path: Path | None) -> bool:
         if not isinstance(error, dict):
             continue
         data = error.get("data") if isinstance(error.get("data"), dict) else {}
-        if data.get("statusCode") == 429 or error.get("statusCode") == 429:
+        status = data.get("statusCode", error.get("statusCode"))
+        if status in (401, 403, 404, 408, 429, 502, 503, 504):
             return True
         text = json.dumps(error, ensure_ascii=False).lower()
         if any(marker in text for marker in LIMIT_MARKERS):

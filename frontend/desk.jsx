@@ -5,7 +5,7 @@ import { MenuElipsisVerticalIcon } from '@navikt/aksel-icons';
 import { ExternalLink, MarkdownText, Notice, PageIntro, Panel, Shell, SpendTotal, StatusTag, Timestamp, formatUsd, useConfirmDialog } from './shared';
 import { compareGridRows, FilterableGrid, gridDefaults } from './grid';
 import { StageCards, stageNames } from './stages';
-import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ProviderKeys, modelChain } from './models';
+import { ModelCatalogProvider, ModelCatalogStatus, ModelPicker, ModelPolicySettings, ProviderKeys, modelChain } from './models';
 import { AutosaveStatus, useAutosave } from './autosave.jsx';
 import { WorkingStepper } from './stepper.jsx';
 import { sortFromParam, sortParam, useListQuery } from './query';
@@ -1118,15 +1118,16 @@ function Desk() {
     <PageIntro title={title} description={findingsPage ? 'Review saved findings, submissions and patch progress.' : 'Manage targets, visibility and access to private advisories.'}/>
     <Notice message={message}/>
     {!data ? <form className="stack sign-in" onSubmit={unlock}><TextField label="Admin token" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}/><div><Button loading={busy} disabled={!password || busy} type="submit">Unlock dashboard</Button></div></form>
-      : <ModelCatalogProvider request={request}><Records data={data} change={refresh} request={request} busy={busy} message={message} notify={setMessage}/>{!findingsPage && <ExpansionCard className="settings-accordion" aria-label="Settings">
+      : <ModelCatalogProvider request={request} policy={data.model_policy}><Records data={data} change={refresh} request={request} busy={busy} message={message} notify={setMessage}/>{!findingsPage && <ExpansionCard className="settings-accordion" aria-label="Settings">
         <ExpansionCard.Header>
           <ExpansionCard.Title>Settings</ExpansionCard.Title>
         </ExpansionCard.Header>
         <ExpansionCard.Content>
-            <BodyShort className="muted settings-summary">Default models, entrypoint keys, scanner stages and GitHub access. Set once and leave.</BodyShort>
+            <BodyShort className="muted settings-summary">Allowed providers, fallback models, default models, entrypoint keys, scanner stages and GitHub access. Set once and leave.</BodyShort>
             {data.stages && <Panel title="Default models"><ModelCatalogStatus/>
               <ModelForm saved={data.stages.base_saved_models || data.stages.base_saved} change={refresh} endpoint="/api/scan-model" label="Default models"
                 description={`Tried in order for every scan phase without its own models and for the patch worker unless a target saves a patch model. Leave blank to use the built-in default: ${data.stages.base_default}.`}/></Panel>}
+            <Panel title="Provider access"><ModelPolicySettings saved={data.model_policy} change={refresh}/></Panel>
             <details className="settings-toggle provider-keys-toggle">
               <summary>Entrypoint keys</summary>
               <BodyShort className="muted provider-keys-intro">OpenRouter, the Z.AI Coding Plan and OpenCode Go. A key from the environment or <code>.env</code> wins; keys saved here live in the app database and are only read by the scanner and patch worker.</BodyShort>

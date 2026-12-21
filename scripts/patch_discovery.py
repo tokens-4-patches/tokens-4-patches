@@ -312,13 +312,17 @@ def run_once(state: Path, data_root: Path, token: str | None = None, dry_run: bo
                     continue
                 try:
                     model = model_config.patch_model(repo, None)
+                    models = [model] + [item for item in model_config.patch_models(repo, None) if item != model]
                 except ValueError as exc:
                     results.append({"repo": repo, "ghsa": ghsa, "status": "model_error", "reason": str(exc)})
                     continue
-                if not providers.key(remediate.model_provider(model)):
+                available = next((item for item in models
+                                  if providers.key(remediate.model_provider(item))), None)
+                if available is None:
                     results.append({"repo": repo, "ghsa": ghsa, "status": "missing_key", "model": model})
                     continue
-                outcome = remediate.start_job(directory, token, model, repo, ghsa, True)
+                outcome = remediate.start_job(directory, token, [available] + [item for item in models if item != available],
+                                              repo, ghsa, True)
                 started += 1
                 results.append({"repo": repo, "ghsa": ghsa, "status": "started", "result": outcome["status"]})
             return results

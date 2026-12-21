@@ -147,6 +147,9 @@ def set_setting(config, repo, field, value):
         raise ValueError('Invalid setting')
     inherit = target and field == 'inherit_reporting' and value is True
     phase = None if inherit else phase_setting(field, value)
+    if phase is not None and phase[1] == 'model':
+        phase = (phase[0], phase[1], model_config.check_chain_allowed(
+            phase[2], config_path=config / 'model.txt'))
     if phase is None and not inherit:
         value = validate(field, value)
     schedule_path = config / 'schedule.json'

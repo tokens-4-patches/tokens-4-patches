@@ -440,6 +440,8 @@ body { margin: 0; }
 .autosave-status.is-error { color: var(--ax-text-danger); }
 .autosave-status.is-pending { color: var(--ax-text-warning); }
 .model-autosave { display: grid; gap: var(--ax-space-8); min-width: 0; }
+.model-policy-settings { max-width: 52rem; }
+.provider-policy-list { display: grid; gap: var(--ax-space-12); }
 .scanner-card > .aksel-button { justify-self: start; }
 .stage-field-grid { max-width: 42rem; }
 /* Stretch each form field in a row and pin its input to the bottom, so a

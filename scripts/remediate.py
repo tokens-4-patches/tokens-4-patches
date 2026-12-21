@@ -313,7 +313,13 @@ def status_text(result):
 
 
 def start_job(directory, token, model, repo, ghsa, publish):
-    """Run one patch job under its lock; used by the CLI and automatic discovery."""
+    """Run one patch job under its lock; used by the CLI and automatic discovery.
+
+    ``model`` may be a resolved chain.  A candidate without a configured key is
+    skipped, and a temporary provider failure moves to the next resolved model;
+    only allowed subscription fallbacks reach the chain in the first place.
+    """
+    models = model_config.normalize_chain(model) if isinstance(model, (list, tuple)) else [model]
     status_file = directory / "job.json"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (directory / "job.lock").open("a") as lock:
@@ -333,8 +339,24 @@ def start_job(directory, token, model, repo, ghsa, publish):
         try:
             save("preparing", "Checking the advisory")
             notify_status(token, directory, job, "started", "Working on it! :) Preparing a defensive patch proposal for this advisory.")
-            result = run(directory, job, save, token, providers.key(model_provider(model)),
-                         model, repo, ghsa, publish)
+            last_error = None
+            result = None
+            for candidate in models:
+                provider = model_provider(candidate)
+                key = providers.key(provider)
+                if not key:
+                    last_error = patch_agent.NeedsReview(
+                        f"Set {provider.secret_env} to generate the patch proposal.")
+                    continue
+                try:
+                    result = run(directory, job, save, token, key, candidate, repo, ghsa, publish)
+                    job["model"] = candidate
+                    break
+                except patch_agent.AgentUnavailable as exc:
+                    last_error = exc
+            if result is None:
+                raise last_error if last_error is not None else patch_agent.NeedsReview(
+                    "No allowed patch model is configured.")
         except patch_agent.NeedsReview as exc:
             result = {"status": "needs_review", "step": str(exc)}
         except urllib.error.HTTPError as exc:
@@ -374,10 +396,10 @@ def main():
     if not token:
         parser.error("save a GitHub token in the private dashboard or set GITHUB_TOKEN")
     try:
-        model = model_config.patch_model(args.repo, args.model)
+        models = model_config.patch_models(args.repo, args.model)
     except ValueError as exc:
         parser.error(str(exc))
-    result = start_job(directory, token, model, args.repo, args.ghsa, args.publish)
+    result = start_job(directory, token, models, args.repo, args.ghsa, args.publish)
     if result["status"] == "busy":
         print("This patch job is already running.", file=sys.stderr)
         return 1
